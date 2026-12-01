@@ -313,6 +313,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	cost_usd   REAL NOT NULL DEFAULT 0,
 	duration_ms INTEGER NOT NULL DEFAULT 0,
 	is_open    INTEGER NOT NULL DEFAULT 1,
+	plan_text  TEXT NOT NULL DEFAULT '',
 	updated_at TEXT NOT NULL
 );
 
@@ -453,6 +454,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_providers_active ON llm_providers(is_a
 	// captured yet" while an empty string means "captured, nothing to inject",
 	// so a project without instructions is not rescanned on every turn.
 	if err := ensureColumn(db, "sessions", "project_instructions", "TEXT"); err != nil {
+		return err
+	}
+	// The last PLAN deliverable is kept at session level so pruning and
+	// compaction can never erase the guiding plan of a long chat. It is
+	// deliberately absent from the Session struct and from list responses.
+	if err := ensureColumn(db, "sessions", "plan_text", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	return nil
@@ -806,6 +813,36 @@ func (s *Store) GetSessionInstructions(id int64) (text string, captured bool, er
 // marks the session as captured, so projects without artifacts are read once.
 func (s *Store) SetSessionInstructions(id int64, text string) error {
 	res, err := s.db.Exec(`UPDATE sessions SET project_instructions = ? WHERE id = ?`, text, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetSessionPlan returns the most recent PLAN deliverable stored for a session.
+// It is kept outside the conversation on purpose: the plan is the guiding
+// document of the whole chat, so history pruning and compaction must never be
+// able to shorten or summarize it away. An empty string means no plan was ever
+// produced in this session.
+func (s *Store) GetSessionPlan(id int64) (string, error) {
+	var plan string
+	err := s.db.QueryRow(`SELECT plan_text FROM sessions WHERE id = ?`, id).Scan(&plan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return plan, nil
+}
+
+// SetSessionPlan persists the latest PLAN deliverable, replacing the previous
+// one so a re-planned session is guided by the newest plan.
+func (s *Store) SetSessionPlan(id int64, text string) error {
+	res, err := s.db.Exec(`UPDATE sessions SET plan_text = ? WHERE id = ?`, text, id)
 	if err != nil {
 		return err
 	}

@@ -418,3 +418,59 @@ func TestQuestionBatchesCreateListAnswerAndCascade(t *testing.T) {
 		t.Fatalf("question batches survived session deletion: %+v", batches)
 	}
 }
+
+// TestSessionPlanRoundTrip pins the pruning-proof plan storage: absent by
+// default, replaced by the latest plan, and scoped to the session.
+func TestSessionPlanRoundTrip(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "forge.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	project, err := st.CreateProject("Plan", t.TempDir(), "#6c8cff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(project.ID, "Chat", "model", "PLAN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := st.GetSessionPlan(session.ID)
+	if err != nil || plan != "" {
+		t.Fatalf("fresh plan = %q, %v; want empty", plan, err)
+	}
+
+	first := "## Diagnosis & Approach\nFirst plan."
+	if err := st.SetSessionPlan(session.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetSessionPlan(session.ID); err != nil || got != first {
+		t.Fatalf("plan = %q, %v; want %q", got, err, first)
+	}
+
+	// Re-planning replaces the previous deliverable instead of appending to it.
+	second := "## Diagnosis & Approach\nSecond plan."
+	if err := st.SetSessionPlan(session.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetSessionPlan(session.ID); err != nil || got != second {
+		t.Fatalf("plan after rewrite = %q, %v; want %q", got, err, second)
+	}
+
+	// The plan is invisible to the session list payload.
+	sessions, err := st.ListSessions(project.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 || sessions[0].Mode != "PLAN" {
+		t.Fatalf("sessions = %+v", sessions)
+	}
+
+	if _, err := st.GetSessionPlan(999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown session error = %v, want ErrNotFound", err)
+	}
+	if err := st.SetSessionPlan(999999, "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown session write error = %v, want ErrNotFound", err)
+	}
+}

@@ -27,7 +27,13 @@ const (
 	planFinalRetries     = 2
 	planMinResultChars   = 8000
 	continuePrompt       = "Continue from where you left off."
-	continuationNote     = "You are continuing a long task from a checkpoint. Resume from the current checklist and conversation. " +
+	// The stored PLAN deliverable travels in the stable system prefix so history
+	// pruning and compaction cannot shorten it. The tags mark its origin so a
+	// long-ago plan is never mistaken for a fresh user request.
+	planBlockHeader = "[Plan for this session — stored deliverable, not a new request: this is the implementation plan approved in PLAN mode. " +
+		"Treat it as the authoritative guide; when the conversation window no longer contains the full plan, follow this text instead of re-researching.]"
+	planBlockFooter  = "[End of session plan]"
+	continuationNote = "You are continuing a long task from a checkpoint. Resume from the current checklist and conversation. " +
 		"Do not repeat completed work or re-read files you have already read. Keep going until the task is actually finished."
 )
 
@@ -280,6 +286,15 @@ func (s *Server) runTurn(rn *run, session store.Session, project store.Project, 
 	// stays byte-identical for the whole chat and the provider can cache it.
 	instructions := s.sessionInstructions(session, project)
 
+	// The PLAN deliverable outlives the conversation window: pruning stubs old
+	// tool rounds and compaction replaces them with a summary, so the guiding
+	// plan of the session is stored separately and injected verbatim.
+	sessionPlan, err := s.store.GetSessionPlan(session.ID)
+	if err != nil {
+		logx.Warn("session plan unavailable", "session", session.ID, "error", err)
+		sessionPlan = ""
+	}
+
 	client, err := s.providerClient(provider)
 	if err != nil {
 		stream.fail("Provider configuration error: " + err.Error())
@@ -339,6 +354,7 @@ func (s *Server) runTurn(rn *run, session store.Session, project store.Project, 
 		planToolCalls: planToolCalls,
 		verifyRounds:  verifyRounds,
 		instructions:  instructions,
+		plan:          sessionPlan,
 	})
 
 	totalRounds := 0
@@ -644,6 +660,7 @@ func (s *Server) runTurn(rn *run, session store.Session, project store.Project, 
 					return
 				}
 				lastAssistantID = msg.ID
+				s.persistSessionPlan(session.ID, result.Content)
 				logx.Info("plan finalized", "session", session.ID, "round", totalRounds,
 					"reason", finalReason, "tool_rounds", toolRounds, "tool_calls", toolCalls,
 					"duration", time.Since(turnStart).Round(time.Millisecond).String())
@@ -723,6 +740,12 @@ func (s *Server) runTurn(rn *run, session store.Session, project store.Project, 
 					return
 				}
 				lastAssistantID = msg.ID
+				// A PLAN turn that ends with content instead of the forced
+				// finalization is still the session deliverable: keep it as the
+				// guiding plan so later BUILD rounds see it verbatim.
+				if session.Mode == "PLAN" && hasContent {
+					s.persistSessionPlan(session.ID, result.Content)
+				}
 				if !hasContent && hasReasoning {
 					logx.Warn("model returned reasoning without a final answer",
 						"session", session.ID, "round", totalRounds, "model", session.Model)
@@ -960,6 +983,18 @@ func (s *Server) runTurn(rn *run, session store.Session, project store.Project, 
 	finish(false)
 }
 
+// persistSessionPlan stores the PLAN deliverable as the session's guiding plan.
+// A failure is logged and never fails the turn: the message is already saved in
+// the transcript, so only the pruning-proof copy is missing.
+func (s *Server) persistSessionPlan(sessionID int64, plan string) {
+	if !usablePlanContent(plan) {
+		return
+	}
+	if err := s.store.SetSessionPlan(sessionID, strings.TrimSpace(plan)); err != nil {
+		logx.Warn("session plan persist failed", "session", sessionID, "error", err)
+	}
+}
+
 func (s *Server) persistPartial(sessionID int64, reasoning, content string) int64 {
 	if strings.TrimSpace(reasoning) == "" && strings.TrimSpace(content) == "" {
 		return 0
@@ -1043,6 +1078,10 @@ type promptOptions struct {
 	// instructions is the session instruction snapshot built by
 	// buildInstructionBlock. Empty means the project ships no artifacts.
 	instructions string
+	// plan is the last PLAN deliverable stored for the session. It is injected
+	// only in BUILD, where it is the authoritative guide the conversation may
+	// have pruned or summarized away.
+	plan string
 }
 
 // buildSystemPrompt assembles the stable instruction prefix. It intentionally
@@ -1076,6 +1115,20 @@ func buildSystemPrompt(opts promptOptions) string {
 		b.WriteString("\n")
 		b.WriteString(block)
 		b.WriteString("\n")
+	}
+	// The stored plan is stable for the whole session, so it belongs to this
+	// cacheable prefix rather than to the ephemeral tail. Injecting it only in
+	// BUILD keeps a re-planning PLAN turn from being anchored to the old plan.
+	if session.Mode == "BUILD" {
+		if plan := strings.TrimSpace(opts.plan); plan != "" {
+			b.WriteString("\n")
+			b.WriteString(planBlockHeader)
+			b.WriteString("\n")
+			b.WriteString(plan)
+			b.WriteString("\n")
+			b.WriteString(planBlockFooter)
+			b.WriteString("\n")
+		}
 	}
 	allowed := make([]string, 0, 10)
 	for _, spec := range tools.Specs(session.Mode) {

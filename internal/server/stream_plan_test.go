@@ -466,3 +466,88 @@ func TestChatStreamPlanRejectsPseudoToolCallDuringResearch(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildSystemPromptInjectsStoredPlan keeps the session plan in the stable
+// prefix for BUILD only: a re-planning PLAN turn must not be anchored to the
+// previous plan, and pruning/compaction must not be able to remove it.
+func TestBuildSystemPromptInjectsStoredPlan(t *testing.T) {
+	project := store.Project{Name: "demo", Path: "/tmp/demo"}
+	plan := "## Diagnosis & Approach\nThe renderer lacks an action row.\n\n## Implementation Plan\n- **web/js/app.js (lines 640-700)**: Add the row."
+
+	build := buildSystemPrompt(promptOptions{
+		project: project, session: store.Session{Mode: "BUILD"},
+		segmentSize: 12, turnLimit: 96, plan: plan,
+	})
+	if !strings.Contains(build, planBlockHeader) || !strings.Contains(build, planBlockFooter) {
+		t.Fatalf("BUILD prompt is missing the plan block markers:\n%s", build)
+	}
+	if !strings.Contains(build, "web/js/app.js (lines 640-700)") {
+		t.Error("BUILD prompt is missing the stored plan body")
+	}
+
+	planMode := buildSystemPrompt(promptOptions{
+		project: project, session: store.Session{Mode: "PLAN"},
+		segmentSize: 12, turnLimit: 96, planRounds: 8, planToolCalls: 24, plan: plan,
+	})
+	if strings.Contains(planMode, planBlockHeader) {
+		t.Error("PLAN prompt must not inject the stored plan")
+	}
+
+	empty := buildSystemPrompt(promptOptions{project: project, session: store.Session{Mode: "BUILD"}})
+	if strings.Contains(empty, planBlockHeader) {
+		t.Error("BUILD prompt injected an empty plan block")
+	}
+}
+
+// TestChatStreamPlanPersistsDeliverable is the regression for the long-session
+// plan loss: the PLAN answer is stored at session level, so a later compaction
+// or pruning cannot erase the guiding plan.
+func TestChatStreamPlanPersistsDeliverable(t *testing.T) {
+	mock := &planFinalizeMock{}
+	app, st, session := chatBudgetFixture(t, "PLAN", mock, func(c *config.Config) {
+		c.Defaults.PlanRounds = 2
+		c.Defaults.PlanToolCalls = 100
+		c.Defaults.MaxTurnRounds = 96
+		c.Defaults.AutoContinue = boolValue(true)
+		c.Defaults.HistoryPruneChunk = 1
+	})
+
+	postChatEvents(t, app, map[string]any{"session_id": session.ID, "content": "plan it"})
+
+	plan, err := st.GetSessionPlan(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "## Diagnosis & Approach") || !strings.Contains(plan, "Ready to implement") {
+		t.Fatalf("stored plan = %q, want the full deliverable", plan)
+	}
+
+	// A later BUILD turn in the same session receives the plan verbatim even
+	// when the conversation around it has been compacted away.
+	first := int64(0)
+	msgs, err := st.ListMessages(session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) > 0 {
+		first = msgs[len(msgs)-1].ID
+	}
+	if _, err := st.AppendCompaction(session.ID, "Conversation summary (context compacted):\n\nold rounds summarized", first+1, len(msgs)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetSessionPlan(session.ID); err != nil || got != plan {
+		t.Fatalf("plan after compaction = %q, %v; want it preserved", got, err)
+	}
+	buildMode := "BUILD"
+	if _, err := st.UpdateSession(session.ID, nil, nil, &buildMode, nil); err != nil {
+		t.Fatal(err)
+	}
+	prompt := buildSystemPrompt(promptOptions{
+		project: store.Project{Name: "demo", Path: "/tmp/demo"},
+		session: store.Session{ID: session.ID, Mode: "BUILD"},
+		plan:    plan,
+	})
+	if !strings.Contains(prompt, "## Diagnosis & Approach") {
+		t.Error("BUILD prompt lost the stored plan after compaction")
+	}
+}
