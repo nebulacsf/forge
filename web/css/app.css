@@ -689,16 +689,68 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   min-height: 0;
   scrollbar-gutter: stable;
   background: var(--bg);
+  /* The spec disables the browser's scroll anchoring on the scroll container,
+     so this is where it has to live. The progressive loader corrects the
+     position itself, by rect delta, and a second correction by the compositor
+     is what made the newest message oscillate by a fraction of a pixel. */
+  overflow-anchor: none;
 }
 .messages {
   width: 100%;
   max-width: 900px;
   padding: 22px 26px 12px;
+  /* Redundant with .chat-scroll on purpose: the anchoring is disabled on the
+     scroll container, and keeping it here as well costs nothing and survives a
+     future restructure of the wrapper. */
+  overflow-anchor: none;
 }
 /* Each chat owns its transcript element, so a background agent renders into
    its own hidden view instead of the one on screen. */
 .messages-view {
   display: contents;
+}
+/* Prepending dozens of messages at once must not play their entry animation:
+   the fade would run while the loader is still repositioning the scroll. Live
+   streaming keeps its animation because the class is only set during a load. */
+.messages-view.is-loading .msg { animation: none; }
+/* Loading skeleton: shown from the click until the newest slice of the
+   transcript is painted, so opening a big chat never looks like a frozen tab. */
+.transcript-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 4px 0 8px;
+  pointer-events: none;
+}
+.skeleton-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: skeleton-fade 1.4s ease-in-out infinite;
+}
+.skeleton-user {
+  align-items: flex-end;
+}
+.skeleton-bubble {
+  width: min(62%, 520px);
+  height: 38px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+}
+.skeleton-line {
+  height: 11px;
+  border-radius: 5px;
+  background: var(--panel-2);
+}
+.skeleton-line:nth-child(1) { width: 82%; }
+.skeleton-line:nth-child(2) { width: 68%; }
+.skeleton-line:nth-child(3) { width: 45%; }
+@keyframes skeleton-fade {
+  0%, 100% { opacity: .55; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-row { animation: none; opacity: .8; }
 }
 
 /* Parallel agents: a live run is marked on its tab, and a run that finished

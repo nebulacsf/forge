@@ -56,6 +56,10 @@ const chatViews = new Map();
 // renderView is set while a view is being rendered or fed stream events, so the
 // state accessors below address that view even when it is not the active one.
 let renderView = null;
+// renderBuffer is set while a transcript is being painted in chunks: the
+// renderers append to this scratch container instead of the view element, so a
+// partial transcript never reaches the screen and older chunks can be prepended.
+let renderBuffer = null;
 // Run status polled from the server: lets the tab bar show agents that keep
 // working after the user navigated away or closed the browser tab.
 const runIndex = new Map();
@@ -77,6 +81,11 @@ function makeView(sessionId, projectId = 0) {
     stopRequested: false,
     attached: false,
     finishedUnseen: false,
+    // loadGen invalidates an in-flight progressive paint: every new load bumps
+    // it, so a chunk loop that lost its view stops instead of writing into a
+    // transcript the user already navigated away from.
+    loadGen: 0,
+    loading: false,
     // turnTask is the prompt this turn was started with, kept so the toast and
     // the finished-agents list can name the work instead of only the chat.
     turnTask: '',
@@ -137,6 +146,8 @@ function sessionById(id) {
 function dropView(sessionId) {
   const view = chatViews.get(sessionId);
   if (!view) return;
+  // Abort any progressive paint still running for this view.
+  view.loadGen++;
   if (view.turnClock) clearInterval(view.turnClock);
   chatViews.delete(sessionId);
 }
@@ -159,8 +170,22 @@ function withView(view, fn) {
   }
 }
 
+// withRenderBuffer runs fn with every transcript renderer writing into `buffer`.
+// Same idea as withView: the renderers stay unchanged because the container they
+// ask for is redirected for the duration of the call.
+function withRenderBuffer(buffer, fn) {
+  const prev = renderBuffer;
+  renderBuffer = buffer || null;
+  try {
+    return fn();
+  } finally {
+    renderBuffer = prev;
+  }
+}
+
 // messagesEl is the transcript container of the view being rendered.
 function messagesEl() {
+  if (renderBuffer) return renderBuffer;
   const view = currentView();
   return view ? view.el : $('messages');
 }
@@ -759,24 +784,95 @@ async function createSession({ silent = false } = {}) {
   }
 }
 
+// nextFrame resolves once the browser had a chance to paint, with a timer
+// fallback because requestAnimationFrame never fires in a hidden tab.
+function nextFrame() {
+  return new Promise((resolve) => {
+    let done = false;
+    const fire = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(fire);
+    setTimeout(fire, 120);
+  });
+}
+
+// loadSession opens a chat in three phases so a big transcript never looks like
+// a frozen app: the click switches the screen immediately (phase 1), the payload
+// is fetched while the skeleton is already visible (phase 2), and the messages
+// are painted newest-first in slices inside animation frames (phase 3).
 async function loadSession(id) {
+  // Phase 1 — synchronous feedback. Seed everything the chrome needs from the
+  // tab entry, drop the previous transcript and mount this chat with a skeleton
+  // before awaiting the network.
+  // Abandon whatever the previous chat was still painting: its loop must stop
+  // now, because the chrome repaint at the end of a paint belongs to the chat on
+  // screen and would otherwise land on this one.
+  const prev = viewFor(state.activeSessionId);
+  if (prev && prev.sessionId !== id) {
+    prev.loadGen++;
+    if (prev.loadFrame) cancelAnimationFrame(prev.loadFrame);
+    prev.loadFrame = 0;
+    prev.loading = false;
+    // The abandoned load never reaches its own cleanup, so the animation
+    // suppression it set must be lifted here or a background agent streaming
+    // into that view would lose its entry animation for good.
+    prev.el.classList.remove('is-loading');
+  }
+  state.activeSessionId = id;
+  const tab = sessionById(id);
+  if (tab) {
+    state.session = tab;
+    const projectId = Number(tab.project_id) || 0;
+    const project = projectId ? state.projects.find((p) => p.id === projectId) : null;
+    if (project) {
+      state.activeProject = project;
+      state.activeProjectId = project.id;
+    }
+    $('modelInput').value = tab.model || '';
+    setModeUI(tab.mode || 'PLAN');
+    document.title = `${tab.title || 'Forge'} · Forge`;
+  }
+  // The session owns its view. Opening a tab only mounts that view; a run that
+  // is still working in the background keeps streaming into it, so a live
+  // transcript is never wiped.
+  const view = viewFor(id, { create: true });
+  view.loadGen++;
+  const gen = view.loadGen;
+  if (view.loadFrame) cancelAnimationFrame(view.loadFrame);
+  view.loadFrame = 0;
+  view.loading = false;
+  view.finishedUnseen = false;
+  renderTabs();
+  renderSessionProviderOptions();
+  updateControls();
+  if (!view.streaming) {
+    view.el.innerHTML = '';
+    showTranscriptLoading(view);
+  }
+  mountView(view);
   try {
+    // Phase 2 — fetch. The skeleton is on screen, so the user sees progress
+    // instead of the previous chat.
     const data = await api(`/api/sessions/${id}`);
-    state.activeSessionId = id;
+    // A newer click already owns the screen: keep the tab entry fresh and drop
+    // this load, so a slow response never pulls the UI back to an old chat.
+    if (state.activeSessionId !== id || view.loadGen !== gen) {
+      const stale = state.sessions.findIndex((s) => s.id === id);
+      if (stale >= 0) state.sessions[stale] = { ...state.sessions[stale], ...data.session };
+      return;
+    }
     state.session = data.session;
     state.activeProject = data.project;
     state.activeProjectId = data.project.id;
-    renderSessionProviderOptions();
-    loadModels(effectiveProviderID());
     // Opening a tab must never reorder the bar: update the entry where it is.
     const tabIndex = state.sessions.findIndex((s) => s.id === id);
     if (tabIndex >= 0) state.sessions[tabIndex] = { ...state.sessions[tabIndex], ...data.session };
     else state.sessions.push(data.session);
+    loadModels(effectiveProviderID());
 
-    // The session owns its view. Opening a tab only mounts that view; a run
-    // that is still working in the background keeps streaming into it.
-    const view = viewFor(id, { create: true });
-    view.finishedUnseen = false;
     view.checklist = data.checklist || [];
     view.questionBatches = Array.isArray(data.question_batches) ? data.question_batches : [];
     view.compactions = Array.isArray(data.compactions) ? data.compactions : [];
@@ -785,29 +881,6 @@ async function loadSession(id) {
       view.turnBaseTime = view.sessionTimeBase;
       view.turnStartedAt = 0;
       view.turnElapsedMs = 0;
-    }
-    // The counters describe the context window the agent actually sends, which
-    // compaction shortens. Counting the whole transcript would keep reporting
-    // rounds that no longer travel to the model.
-    const seededRounds = countToolRounds(windowMessages(data.messages || [], view.compactions));
-    const prune = loadPruneState(id);
-    // The cached snapshot only applies while the window it described is still
-    // the live one. Compaction moves the boundary, so its numbers must be
-    // discarded instead of replayed onto the shrunken window.
-    const usePrune = !!prune && (Number(prune.windowStart) || 0) === windowStartID(view.compactions);
-    if (!view.streaming) {
-      view.usage = {
-        sessionIn: data.session.tokens_in || 0,
-        sessionOut: data.session.tokens_out || 0,
-        sessionCost: data.session.cost_usd || 0,
-        projectCost: data.project.total_cost_usd || 0,
-        contextTokens: estimateContext(data.messages || [], view.compactions),
-        contextExact: false,
-        cached: data.session.cached_tokens || 0,
-        rounds: seededRounds,
-        prunedRounds: usePrune ? Math.min(prune.prunedRounds, seededRounds) : 0,
-        prunedChars: usePrune ? prune.prunedChars : 0,
-      };
     }
     localStorage.setItem(`forge.session.${data.project.id}`, String(id));
     updateProjectTotals(data.project);
@@ -819,17 +892,26 @@ async function loadSession(id) {
       // Re-attach: replay whatever the run produced while we were elsewhere.
       resumeSessionRun(id, view);
     } else {
-      withView(view, () => renderSession(data.messages || []));
-      if (view.el.children.length) hideEmpty();
-      else showEmpty('chat');
+      // Let the skeleton reach the screen before the main thread starts paying
+      // for the paint, then fill the counters after the last exchange is
+      // visible: counting rounds and estimating context is the heavy part and
+      // nothing on screen depends on it.
+      await nextFrame();
+      if (view.loadGen !== gen) return;
+      await renderSessionProgressively(view, data.messages || [], () => {
+        applySessionUsage(view, data);
+      });
     }
-    mountView(view);
     const run = await activeRunFor(id);
     if (run) {
       setRunStatus(run);
       if (!view.streaming) attachSessionRun(id, view, 0);
     }
   } catch (err) {
+    if (view.loadGen === gen) {
+      clearTranscriptLoading(view);
+      if (!view.el.children.length) showEmpty('chat');
+    }
     toast(err.message, 'error');
     if (err.status === 404) {
       dropView(id);
@@ -838,6 +920,34 @@ async function loadSession(id) {
       clearSession();
     }
   }
+}
+
+// applySessionUsage seeds the usage panel for a freshly loaded chat. The counters
+// describe the context window the agent actually sends, which compaction
+// shortens; counting the whole transcript would keep reporting rounds that no
+// longer travel to the model.
+function applySessionUsage(view, data) {
+  const messages = data.messages || [];
+  const seededRounds = countToolRounds(windowMessages(messages, view.compactions));
+  const prune = loadPruneState(view.sessionId);
+  // The cached snapshot only applies while the window it described is still the
+  // live one. Compaction moves the boundary, so its numbers must be discarded
+  // instead of replayed onto the shrunken window.
+  const usePrune = !!prune && (Number(prune.windowStart) || 0) === windowStartID(view.compactions);
+  if (view.streaming) return;
+  view.usage = {
+    sessionIn: data.session.tokens_in || 0,
+    sessionOut: data.session.tokens_out || 0,
+    sessionCost: data.session.cost_usd || 0,
+    projectCost: data.project.total_cost_usd || 0,
+    contextTokens: estimateContext(messages, view.compactions),
+    contextExact: false,
+    cached: data.session.cached_tokens || 0,
+    rounds: seededRounds,
+    prunedRounds: usePrune ? Math.min(prune.prunedRounds, seededRounds) : 0,
+    prunedChars: usePrune ? prune.prunedChars : 0,
+  };
+  withView(view, () => updateUsageUI());
 }
 
 // activeRunFor asks the server whether a session still has a background agent.
@@ -1092,39 +1202,61 @@ function messageHasToolCalls(msg) {
   }
 }
 
-function renderSession(messages) {
-  const container = messagesEl();
-  const view = currentView();
+// buildTranscriptPlan turns the persisted transcript into the chronological list
+// of things to draw: messages plus the compaction cards that mark where the
+// context boundary sits. Compactions are placed in the plan, not by the painter,
+// so a partial slice still draws each card exactly where it belongs.
+function buildTranscriptPlan(messages, compactions = []) {
+  const pending = (compactions || []).slice().sort((a, b) => a.start_message_id - b.start_message_id);
+  const plan = [];
+  for (const msg of messages || []) {
+    const id = Number(msg.id) || 0;
+    while (pending.length && pending[0].start_message_id <= id) {
+      plan.push({ kind: 'compaction', compaction: pending.shift() });
+    }
+    plan.push({ kind: 'msg', msg });
+  }
+  // Compactions newer than the last message stay at the tail of the transcript.
+  while (pending.length) plan.push({ kind: 'compaction', compaction: pending.shift() });
+  return plan;
+}
+
+// resetTranscriptState clears the per-transcript bookkeeping so a fresh paint
+// starts with no leftover round, tool card or already-rendered question batch.
+function resetTranscriptState(view) {
   state.currentRound = null;
   state.toolCards = new Map();
   state.messageIndex = -1;
   state.answerIndex = -1;
   if (view) view.renderedQuestions = new Set();
-  container.innerHTML = '';
-  let hasContent = false;
-  // Compaction cards are drawn where the context boundary sits: right before
-  // the first message that still goes to the model. Older summaries stay in the
-  // transcript, so the history never disappears from view.
-  const pending = (view?.compactions || []).slice().sort((a, b) => a.start_message_id - b.start_message_id);
-  const drawCompactionsUpTo = (messageId) => {
-    while (pending.length && pending[0].start_message_id <= messageId) {
-      appendCompactionCard(pending.shift());
-      hasContent = true;
+}
+
+// paintTranscriptChunk draws one slice of the plan and reports whether it
+// produced anything visible. It writes through messagesEl(), so the caller can
+// redirect it into a scratch buffer with withRenderBuffer.
+function paintTranscriptChunk(items) {
+  let painted = false;
+  for (const item of items || []) {
+    if (item.kind === 'compaction') {
+      appendCompactionCard(item.compaction);
+      painted = true;
+      continue;
     }
-  };
-  for (const msg of messages) {
-    drawCompactionsUpTo(Number(msg.id) || 0);
+    const msg = item.msg;
     if (msg.role === 'user') {
       appendUserMessage(msg.content);
-      hasContent = true;
+      painted = true;
     } else if (msg.role === 'assistant') {
-      if (renderAssistantHistory(msg)) hasContent = true;
+      if (renderAssistantHistory(msg)) painted = true;
     }
   }
-  while (pending.length) {
-    appendCompactionCard(pending.shift());
-    hasContent = true;
-  }
+  return painted;
+}
+
+// finishTranscriptChrome repaints everything around the transcript once the
+// messages are in place. It is synchronous and cheap; the expensive part of a
+// load is the message painting, which the caller may have done in slices.
+function finishTranscriptChrome(view, messages, hasContent, forceScroll = true) {
   renderSessionProviderOptions();
   $('modelInput').value = state.session?.model || '';
   setModeUI(state.session?.mode || 'PLAN');
@@ -1145,9 +1277,204 @@ function renderSession(messages) {
   // afterwards) still need a card, otherwise the user would never see them.
   for (const batch of (view?.questionBatches || [])) {
     if (view.renderedQuestions && view.renderedQuestions.has(batch.id)) continue;
-    renderQuestionCard(container, batch);
+    renderQuestionCard(messagesEl(), batch);
   }
-  maybeScroll(true);
+  maybeScroll(forceScroll);
+}
+
+// renderSession repaints the whole transcript at once. A load uses the
+// progressive path instead; this stays the entry point for flows that must show
+// the finished result immediately, like a compaction.
+function renderSession(messages) {
+  const container = messagesEl();
+  const view = currentView();
+  resetTranscriptState(view);
+  container.innerHTML = '';
+  const painted = paintTranscriptChunk(buildTranscriptPlan(messages, view?.compactions || []));
+  finishTranscriptChrome(view, messages, painted);
+}
+
+// showTranscriptLoading plants the skeleton the user sees between the click and
+// the first painted slice. It is pure DOM: no data is needed to draw it.
+function showTranscriptLoading(view) {
+  clearTranscriptLoading(view);
+  if (!view) return;
+  const box = document.createElement('div');
+  box.className = 'transcript-loading';
+  box.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 4; i++) {
+    const isUser = i % 2 === 0;
+    const row = document.createElement('div');
+    row.className = 'skeleton-row' + (isUser ? ' skeleton-user' : ' skeleton-round');
+    if (isUser) {
+      const bubble = document.createElement('div');
+      bubble.className = 'skeleton-bubble';
+      row.appendChild(bubble);
+    } else {
+      for (let line = 0; line < 3; line++) {
+        const bar = document.createElement('div');
+        bar.className = 'skeleton-line';
+        row.appendChild(bar);
+      }
+    }
+    box.appendChild(row);
+  }
+  view.el.appendChild(box);
+}
+
+function clearTranscriptLoading(view) {
+  const box = view?.el.querySelector('.transcript-loading');
+  if (box) box.remove();
+}
+
+// loadDebugEnabled reports whether the temporary load diagnostic is on. It is
+// opt-in through localStorage so nobody pays for the extra rect sampling, and it
+// is meant to be removed with the code that reads it.
+function loadDebugEnabled() {
+  try {
+    return localStorage.getItem('forge.debugLoad') === '1';
+  } catch {
+    return false;
+  }
+}
+
+// renderSessionProgressively paints a loaded transcript newest-first, in slices
+// inside animation frames. The last exchange appears on the first frame, so the
+// chat looks ready at once; the older slices are prepended above it and the
+// scroll position is anchored to the height they add, so the viewport never
+// jumps under the reader. loadGen guards the loop: if the user opens another
+// chat, the abandoned render stops instead of writing into a stale view.
+function renderSessionProgressively(view, messages, onFirstPaint) {
+  const container = view.el;
+  const gen = view.loadGen;
+  resetTranscriptState(view);
+  for (const child of [...container.children]) {
+    if (!child.classList.contains('transcript-loading')) child.remove();
+  }
+  if (!container.querySelector('.transcript-loading')) showTranscriptLoading(view);
+  const plan = buildTranscriptPlan(messages || [], view.compactions || []);
+  const scroller = $('chatScroll');
+  view.loading = true;
+  container.classList.add('is-loading');
+  // The loader is the single authority over the scroll while it runs. Every
+  // slice is applied as a measured rect delta of the node that was on top, so
+  // the reader keeps their exact position whether they sit at the bottom or
+  // scrolled up. `pinned` is only consulted once, at the end: it decides whether
+  // the completion snap is welcome or would yank someone who moved away.
+  let pinned = true;
+  let end = plan.length;
+  let size = 24;
+  let painted = false;
+  // Temporary diagnostic for the sub-pixel bounce: enable it with
+  // localStorage.forge.debugLoad = '1', open a long chat, read the summary in
+  // the console. Remove together with loadDebugEnabled once the bug is closed.
+  const debug = loadDebugEnabled();
+  let movedFrames = 0;
+  let steps = 0;
+  let lastBottom = 0;
+  const stop = () => {
+    // A newer load already owns this view (same tab reopened, or the view was
+    // dropped): clearing the flags here would strip the animation suppression
+    // from the load that is actually painting.
+    if (view.loadGen !== gen) return;
+    view.loading = false;
+    container.classList.remove('is-loading');
+  };
+  return new Promise((resolve) => {
+    const finish = () => {
+      view.loadFrame = 0;
+      stop();
+      clearTranscriptLoading(view);
+      if (view.loadGen !== gen) {
+        resolve(false);
+        return;
+      }
+      // The skeleton is gone and the transcript is complete. Only a reader who
+      // is still pinned gets moved to the end; someone who scrolled up while the
+      // history was loading keeps the position they chose. This is the only
+      // absolute write after the start-up snap: done once, it cannot oscillate.
+      if (scroller && pinned) scroller.scrollTop = scroller.scrollHeight;
+      if (debug) {
+        console.info('[forge] progressive load: frames where the last message moved =',
+          movedFrames, 'of', Math.ceil(plan.length / Math.max(1, size)), 'steps');
+      }
+      finishTranscriptChrome(view, messages || [], painted, false);
+      resolve(true);
+    };
+    const step = () => {
+      view.loadFrame = 0;
+      if (view.loadGen !== gen) {
+        stop();
+        resolve(false);
+        return;
+      }
+      const start = Math.max(0, end - size);
+      const slice = plan.slice(start, end);
+      const first = end === plan.length;
+      const buffer = document.createElement('div');
+      const t0 = performance.now();
+      const drew = withView(view, () => withRenderBuffer(buffer, () => paintTranscriptChunk(slice)));
+      const cost = performance.now() - t0;
+      if (drew) painted = true;
+      // Chunk size adapts to how long a slice took to paint: a slow chunk halves
+      // so the frame stays short, a fast one doubles so a big chat does not need
+      // hundreds of frames.
+      if (cost > 24) size = Math.max(4, Math.round(size / 2));
+      else if (cost < 8) size = Math.min(40, size * 2);
+      if (first) {
+        clearTranscriptLoading(view);
+        while (buffer.firstChild) container.appendChild(buffer.firstChild);
+        if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        pinned = true;
+        if (onFirstPaint) withView(view, () => onFirstPaint());
+      } else {
+        // Read the pin before touching the DOM. Measured afterwards, a slice that
+        // adds less than the slack would always report "at the bottom", so a
+        // reader who scrolled up mid-load would be dragged back down.
+        if (scroller) pinned = nearBottom(scroller);
+        // Everything already on screen is untouched; the anchor is a node that
+        // existed before this slice, so its rect delta is exactly the shift the
+        // insertion caused. scrollTop is fractional while scrollHeight and
+        // clientHeight are rounded integers, and correcting with those made the
+        // newest message drift by a fraction of a pixel on alternate frames. A
+        // rect delta is measured instead of derived, and it self-corrects: the
+        // next pass re-reads the real position instead of accumulating an error.
+        const anchor = container.firstChild;
+        const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+        for (const node of [...buffer.childNodes]) container.insertBefore(node, anchor);
+        if (scroller && anchor) {
+          // At most two passes: one correction plus one verification that also
+          // absorbs the residue of sub-pixel layout. Bounded on purpose so a
+          // stubborn rounding difference cannot spin in a loop.
+          for (let pass = 0; pass < 2; pass++) {
+            const drift = anchor.getBoundingClientRect().top - anchorTop;
+            if (Math.abs(drift) < 0.5) break;
+            scroller.scrollTop += drift;
+          }
+        }
+      }
+      // Diagnostic sampling: how far the newest message sits from where it should
+      // be, per step. A non-zero count means a scroll write is still moving it.
+      if (debug) {
+        steps++;
+        const lastEl = container.lastElementChild;
+        const bottom = lastEl ? lastEl.getBoundingClientRect().bottom : 0;
+        if (steps > 1 && Math.abs(bottom - lastBottom) > 0.01) movedFrames++;
+        lastBottom = bottom;
+      }
+      end = start;
+      if (end <= 0) {
+        finish();
+        return;
+      }
+      view.loadFrame = requestAnimationFrame(step);
+    };
+    if (!plan.length) {
+      finish();
+      return;
+    }
+    view.loadFrame = requestAnimationFrame(step);
+  });
 }
 
 // appendCompactionCard renders a compaction marker inside the transcript. The
@@ -3377,13 +3704,26 @@ function navigateAnswerStart(dir) {
   scrollToAnswerStart(round.querySelector('.md'));
 }
 
+// BOTTOM_SLACK is how close to the bottom still counts as "stuck to the bottom".
+// Streaming and the progressive loader share it on purpose: otherwise opening a
+// chat would follow the model while receiving a message would not.
+const BOTTOM_SLACK = 140;
+
+function distanceFromBottom(scroller) {
+  if (!scroller) return 0;
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+}
+
+function nearBottom(scroller, slack = BOTTOM_SLACK) {
+  return distanceFromBottom(scroller) <= slack;
+}
+
 function maybeScroll(force = false) {
   // Only the mounted view owns the scroll position: a background agent must not
   // yank the chat the user is reading.
   if (!viewIsActive(currentView())) return;
   const el = $('chatScroll');
-  const near = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-  if (force || near) el.scrollTop = el.scrollHeight;
+  if (force || nearBottom(el)) el.scrollTop = el.scrollHeight;
 }
 
 function showEmpty(kind) {
