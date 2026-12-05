@@ -8,7 +8,14 @@ GO          ?= go
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 BUILD_FLAGS := -trimpath -buildvcs=false
 
-.PHONY: all build run dev test vet fmt clean install vendor
+# Install layout. PREFIX moves the whole tree (~/.local for a user-only install)
+# and DESTDIR stages it for packaging; neither is ever assumed to be writable,
+# so `make install` prints the sudo hint instead of escalating on its own.
+PREFIX      ?= /usr/local
+BINDIR      ?= $(PREFIX)/bin
+INSTALL_DIR := $(DESTDIR)$(BINDIR)
+
+.PHONY: all build run dev test vet fmt clean install uninstall vendor
 
 all: build
 
@@ -30,8 +37,26 @@ vet:
 fmt:
 	$(GO) fmt ./...
 
-install:
-	CGO_ENABLED=0 $(GO) install $(BUILD_FLAGS) -ldflags "$(LDFLAGS)" .
+# Install the binary built by `make build` instead of recompiling through
+# `go install`: the destination is a fixed absolute path that a systemd unit can
+# point at, and the version described by `--version` is the one just tested.
+# Neither target escalates privileges; see the sudo hint in the recipe.
+install: build
+	@install -d "$(INSTALL_DIR)" 2>/dev/null || { \
+		echo "error: cannot create $(INSTALL_DIR)" >&2; \
+		echo "       retry with: sudo make install$(if $(filter-out /usr/local,$(PREFIX)), PREFIX=$(PREFIX))" >&2; \
+		exit 1; \
+	}
+	install -m 0755 $(BINARY) "$(INSTALL_DIR)/$(BINARY)"
+	@echo "installed $(INSTALL_DIR)/$(BINARY)"
+
+uninstall:
+	@rm -f "$(INSTALL_DIR)/$(BINARY)" 2>/dev/null || { \
+		echo "error: cannot remove $(INSTALL_DIR)/$(BINARY)" >&2; \
+		echo "       retry with: sudo make uninstall$(if $(filter-out /usr/local,$(PREFIX)), PREFIX=$(PREFIX))" >&2; \
+		exit 1; \
+	}
+	@echo "removed $(INSTALL_DIR)/$(BINARY)"
 
 clean:
 	rm -f $(BINARY)

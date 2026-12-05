@@ -42,8 +42,15 @@ make dev      # go run . --no-browser
 make test     # CGO_ENABLED=0 go test ./...
 make vet
 make fmt
+make install  # copy ./forge to $(PREFIX)/bin, /usr/local/bin by default (sudo)
 make vendor   # only when bumping a version in scripts/vendor.sh
+scripts/service.sh install|uninstall|status  # systemd unit, needs root to write
 ```
+
+`make install` and `make uninstall` never escalate privileges; they print the
+`sudo` hint instead. `scripts/service.sh` writes `/etc/systemd/system/forge.service`
+running as the invoking user with `FORGE_HOME` pointing at that user's `~/.forge`,
+so the service and `make run` share one config and one database.
 
 Rules: keep `CGO_ENABLED=0`; never introduce a Node/npm/bundler step, a second
 runtime, or a new module dependency without stating why in the change summary.

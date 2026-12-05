@@ -19,7 +19,20 @@ make build      # CGO_ENABLED=0, stripped static binary at ./forge
 make run        # build, then start and open the browser
 make test       # unit/integration tests
 make vet
+make install    # copy that binary to /usr/local/bin (needs sudo)
+make uninstall  # remove it again
 make vendor     # re-download the pinned frontend assets (only when bumping versions)
+```
+
+`make install` copies the binary produced by `make build` instead of running
+`go install`, so the destination is a fixed path a service can point at and
+`forge --version` reports the build you just tested. `PREFIX` moves the tree and
+`DESTDIR` stages it:
+
+```bash
+sudo make install                        # /usr/local/bin/forge
+make install PREFIX="$HOME/.local"       # ~/.local/bin/forge, no root needed
+make install DESTDIR=/tmp/pkg PREFIX=/usr  # packaging stage, no root needed
 ```
 
 Or directly:
@@ -32,6 +45,41 @@ Flags: `--host`, `--port`, `--no-browser`, `--debug`, `--debug-llm`, `--log-file
 `--version` prints the build stamp (`git describe --tags --always --dirty`, so
 commits after the tag and an unclean tree are included; `dev` without git).
 Configured host/port are used when the flags are omitted.
+
+## Run as a service
+
+`scripts/service.sh` writes a systemd unit so Forge starts at boot and keeps
+running without a terminal:
+
+```bash
+sudo make install                 # binary at /usr/local/bin/forge
+sudo ./scripts/service.sh install # write, enable and start forge.service
+./scripts/service.sh status       # installed / enabled / active, no root needed
+sudo ./scripts/service.sh uninstall
+```
+
+The unit runs as the user that invoked the script (`User=`, taken from
+`SUDO_USER`) and points `Environment=FORGE_HOME` at that user's `~/.forge`, so the
+service reuses the same `config.json` and `forge.db` as `make run` — there is no
+second copy of your data and nothing to migrate. `ExecStart` passes
+`--no-browser`, so `auto_open_browser` is irrelevant while the service runs.
+
+Override the defaults with environment variables:
+
+```bash
+FORGE_USER=forge FORGE_HOME=/srv/forge sudo ./scripts/service.sh install
+FORGE_BIN=/opt/forge/forge sudo ./scripts/service.sh install
+```
+
+Check it with `systemctl status forge`; `journalctl -u forge -f` follows the
+startup output while `<forge home>/forge.log` holds the detail. Host, port and
+the debug switches are still edited from the UI or `config.json`, and they apply
+after `sudo systemctl restart forge`.
+
+Two notes. The script only writes to `/etc/systemd/system` and always asks you to
+run it with sudo itself instead of escalating. And if you ever started Forge with
+`sudo`, it will have created a separate `/root/.forge`: the service does not read
+it, and the UI will look empty until you log in to the right instance.
 
 ## Files
 
