@@ -98,6 +98,15 @@
 }
 *::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); background-clip: padding-box; }
 
+/* ── App height ───────────────────────────────────────────────────────
+   A phone measures vh against the largest viewport (browser chrome hidden), so
+   a 100vh app is taller than the visible area and the composer ends up below the
+   edge. 100dvh follows the visible area, and --app-h is what visualViewport
+   writes while the keyboard is open, because dvh does not shrink for the
+   on-screen keyboard on iOS either. */
+:root { --app-h: 100vh; }
+@supports (height: 100dvh) { :root { --app-h: 100dvh; } }
+
 html, body { height: 100%; }
 
 body {
@@ -106,6 +115,8 @@ body {
   background: var(--bg);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overflow-x: hidden;
   font-size: 13.5px;
 }
 
@@ -115,7 +126,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   outline-offset: 1px;
 }
 
-.workspace { background: var(--bg); }
+.workspace {
+  height: var(--app-h);
+  background: var(--bg);
+}
 
 /* ── Project rail ─────────────────────────────────────────────────── */
 .project-rail {
@@ -340,6 +354,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   pointer-events: none;
 }
 .agents-badge.finished { background: var(--green); }
+/* The manage-chats button carries the same badge: on a narrow layout it is the
+   only surface that announces activity in the chats the CSS hides. */
+.tabs-add { position: relative; }
+.tabs-add.has-agents {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent-2);
+}
 .run-summary[role="button"] { cursor: pointer; }
 .run-summary[role="button"]:hover {
   border-color: var(--accent);
@@ -474,11 +495,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 /* ── Chat controls ────────────────────────────────────────────────── */
 .chat-controls {
-  height: 46px;
-  padding: 0 16px;
+  min-height: 46px;
+  padding: 6px 16px;
   gap: 10px;
   border-bottom: 1px solid var(--border-soft);
   background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+/* The provider and model read as one unit; the mode toggle and the run state are
+   siblings so a wrapped layout can put them on their own row. No growing here:
+   on a wide screen the bar keeps its original left-to-right order. */
+.controls-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .model-control {
@@ -591,8 +621,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   100% { box-shadow: 0 0 0 0 transparent; opacity: 1; }
 }
 
-/* Checklist progress in the topbar. It lives here because the Inspector card is
-   hidden below 1200px, and it measures tasks, so it is hidden without any. */
+/* Checklist progress in the topbar. It lives here because it has to stay
+   visible while the Inspector is closed, and it measures tasks, so it is hidden
+   when there are none. */
 .progress-chip {
   display: inline-flex;
   align-items: center;
@@ -612,13 +643,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   outline: 0;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--focus-ring);
-}
-/* Inert under 1200px: applyChecklistState drops role/tabindex there, and the
-   hover affordance goes with them. */
-.progress-chip:not([role="button"]) { cursor: default; }
-.progress-chip:not([role="button"]):hover {
-  border-color: var(--border);
-  background: var(--surface);
 }
 .progress-chip-track {
   position: relative;
@@ -689,6 +713,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   min-height: 0;
   scrollbar-gutter: stable;
   background: var(--bg);
+  /* A column so the empty state can claim the height that is actually left
+     instead of guessing it from the viewport, which is wrong on a phone. */
+  display: flex;
+  flex-direction: column;
   /* The spec disables the browser's scroll anchoring on the scroll container,
      so this is where it has to live. The progressive loader corrects the
      position itself, by rect delta, and a second correction by the compositor
@@ -698,7 +726,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .messages {
   width: 100%;
   max-width: 900px;
-  padding: 22px 26px 12px;
+  flex: 0 0 auto;
+  padding: 22px 26px 18px;
   /* Redundant with .chat-scroll on purpose: the anchoring is disabled on the
      scroll container, and keeping it here as well costs nothing and survives a
      future restructure of the wrapper. */
@@ -1369,12 +1398,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 
 /* Empty state */
+/* Measured against the scroll container instead of the viewport: 100vh is wrong
+   on a phone and the hardcoded header offsets drift with every layout change. */
 .empty-state {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: calc(100vh - 290px);
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 40px 24px;
   text-align: center;
   user-select: none;
@@ -1430,6 +1462,8 @@ kbd {
 /* ── Composer ─────────────────────────────────────────────────────── */
 .composer-wrap {
   padding: 8px 24px 10px;
+  /* Keep the composer above the home indicator / gesture bar. */
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   background: linear-gradient(180deg, transparent, var(--bg) 42%);
 }
 .composer {
@@ -1448,7 +1482,9 @@ kbd {
 .composer textarea {
   display: block;
   width: 100%;
-  max-height: 230px;
+  /* Never taller than a third of the visible area: on a short phone screen a
+     230px box would push the transcript out of sight. */
+  max-height: min(230px, 30dvh);
   padding: 2px 2px 7px;
   border: 0;
   outline: 0;
@@ -1491,8 +1527,10 @@ kbd {
   letter-spacing: .02em;
 }
 /* Status segments stack with a separator; the first one (the build stamp) is
-   dimmer so the mode sentence stays the prominent part of the strip. */
+   dimmer so the mode sentence stays the prominent part of the strip. They wrap
+   instead of overflowing: the strip is the only place the active mode is named. */
 .composer-foot-seg { white-space: nowrap; }
+.composer-foot { row-gap: 2px; }
 .composer-foot-seg + .composer-foot-seg::before {
   content: '·';
   margin-right: 6px;
@@ -1640,14 +1678,22 @@ kbd {
   text-align: center;
 }
 
-/* ── Inspector (context panel) ────────────────────────────────────── */
+/* ── Inspector (context panel) ──────────────────────────────────────
+   Wide screens keep it as a column in the flow. Narrow screens turn the same
+   node into an off-canvas sheet: the checklist, context and usage would
+   otherwise be unreachable, and the progress chip would point at nothing. */
 .context-panel {
   width: 320px;
   padding: 10px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   gap: 9px;
   border-left: 1px solid var(--border-soft);
   background: var(--bg-deep);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The markup no longer carries d-xl-flex: this is what makes the panel a
+     flex column whenever it is not .panel-hidden, at every width. */
+  display: flex;
 }
 .context-panel.panel-hidden { display: none !important; }
 
@@ -2434,13 +2480,58 @@ kbd {
 .app-toast.error i { color: var(--red); }
 .app-toast.success i { color: var(--green); }
 
+/* ── Drawers (project rail + Inspector on narrow screens) ───────────
+   Both panels slide over the chat instead of taking width from it, and they
+   share one scrim, so opening one always closes the other. The markup and the
+   JS state are the same on every width; only the geometry changes here. */
+.rail-toggle {
+  display: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 17px;
+  cursor: pointer;
+}
+.rail-toggle:hover { border-color: var(--accent); color: var(--accent-2); }
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1030;
+  background: rgba(0, 0, 0, .5);
+  backdrop-filter: blur(1px);
+}
+.drawer-backdrop.d-none { display: none !important; }
+
 /* Responsive */
 @media (max-width: 1400px) {
   .workspace-name { max-width: 180px; }
   .context-panel { width: 300px; }
 }
+/* Below 1200px the Inspector leaves the flow and becomes a sheet: the reopen
+   button is then the only way in, so it must stay available. */
 @media (max-width: 1199.98px) {
-  .panel-reopen { display: none !important; }
+  .context-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1040;
+    width: min(360px, 92vw);
+    max-width: none;
+    border-left: 1px solid var(--border);
+    box-shadow: -18px 0 40px rgba(0, 0, 0, .32);
+    animation: drawer-in .16s ease-out;
+  }
+}
+@keyframes drawer-in {
+  from { transform: translateX(16px); opacity: .4; }
+  to { transform: none; opacity: 1; }
 }
 @media (max-width: 900px) {
   /* The path keeps ellipsis and its tooltip instead of disappearing: it is the
@@ -2450,20 +2541,125 @@ kbd {
   .workspace-branch { max-width: 150px; }
   .model-control { max-width: 220px; }
   .model-input { width: 150px; }
-  .messages { padding: 18px 14px 8px; }
-  .composer-wrap { padding: 6px 12px 8px; }
+  .messages { padding: 18px 14px 16px; }
+  .composer-wrap {
+    padding: 6px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
   .composer-hint { display: none; }
 }
+/* ── Phone layout ───────────────────────────────────────────────────
+   Every rule below is additive: nothing here reshapes the desktop UI, it only
+   re-flows what already exists at 390px wide. */
+@media (max-width: 768px) {
+  /* The rail becomes a drawer with room for project labels, instead of eating
+     58px of a screen that has none to spare. */
+  .project-rail {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 1040;
+    width: min(240px, 78vw);
+    align-items: stretch !important;
+    padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    border-right: 1px solid var(--border);
+    box-shadow: 18px 0 40px rgba(0, 0, 0, .32);
+    transform: translateX(-100%);
+    transition: transform .18s ease;
+  }
+  .project-rail.is-open { transform: none; }
+  .project-rail .forge-mark { align-self: flex-start; }
+  .project-list { align-items: stretch !important; }
+  .rail-actions {
+    width: 100%;
+    flex-direction: row !important;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px !important;
+  }
+  .rail-toggle { display: grid; }
+
+  /* Project buttons grow a label: initials alone say nothing on a phone. */
+  .project-btn {
+    width: 100%;
+    height: 40px;
+    grid-template-columns: auto 1fr;
+    justify-items: start;
+    gap: 9px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+  .project-btn::after {
+    content: attr(data-label);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .project-btn.active::before { left: -10px; height: 22px; }
+  .rail-btn { width: 40px; height: 40px; font-size: 16px; }
+
+  /* Touch targets: 29px buttons are a miss-tap on a finger. */
+  .tabs-add, .panel-reopen { width: 40px; height: 40px; font-size: 15px; }
+  .session-bar { height: 50px; gap: 6px; padding: 0 8px; }
+
+  /* Only the active chat is shown; the rest live behind the manage button,
+     which carries their badge. Compression is what made them unreadable. */
+  .session-tab { display: none; }
+  .session-tab.active {
+    display: flex;
+    flex: 1 1 auto;
+    max-width: none;
+    min-width: 0;
+    font-size: 13px;
+    padding: 7px 8px 7px 11px;
+  }
+  .session-tab .tab-close { width: 34px; height: 34px; font-size: 13px; opacity: .85; }
+  .session-tab .tab-title { flex: 1 1 auto; }
+
+  /* Two rows: models keep the width they need, mode and run state sit below and
+     never collapse, so the active mode stays readable mid-turn. */
+  .chat-controls {
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    gap: 6px;
+    row-gap: 6px;
+  }
+  .controls-main { flex: 1 1 100%; gap: 6px; }
+  .controls-main .model-control { flex: 1 1 auto; max-width: none; }
+  .controls-main .model-input { width: 100%; font-size: 16px; }
+  .provider-control { max-width: 46%; }
+  .provider-select { max-width: 100%; font-size: 16px; }
+  .chat-controls-status { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
+  .mode-toggle button { padding: 6px 11px; }
+
+  .workspace-bar { height: 30px; font-size: 11px; }
+  .workspace-branch { display: none !important; }
+  .messages { padding: 14px 12px 18px; }
+  .msg-user .user-bubble { max-width: 92%; }
+  .empty-state { padding: 24px 16px; }
+  /* Keyboard shortcuts are not a thing on a phone. */
+  .empty-shortcuts { display: none; }
+  /* 16px stops iOS Safari from zooming the page when the field takes focus,
+     which is what looked like the composer being cut off. Every field the phone
+     can reach follows the same rule, or focusing it zooms the whole UI. */
+  .composer textarea,
+  .checklist-form input,
+  .modal .form-control,
+  .modal .form-select { font-size: 16px; }
+  .composer textarea { max-height: min(180px, 30dvh); }
+  .composer { padding: 8px 8px 6px 12px; }
+  .composer-foot { font-size: 10px; gap: 4px; line-height: 1.5; }
+  .composer-foot-seg { white-space: normal; text-align: center; }
+  .file-picker-list { max-height: min(260px, 34dvh); }
+  .file-picker { max-height: 60dvh; }
+}
 @media (max-width: 640px) {
-  .session-tab { max-width: 150px; }
-  .chat-controls { padding: 0 10px; }
-  .model-control { max-width: 150px; }
-  .model-input { width: 100px; }
-  .mode-toggle button { padding: 5px 8px; }
-  /* The bar alone still says how far along the turn is; the count is what goes
-     first, because the topbar is already compressing its controls here. */
-  .progress-chip { gap: 6px; padding: 2px 6px; }
-  .progress-chip-count { display: none; }
+  .chat-controls { padding: 6px 8px; }
+  .model-control { max-width: none; }
+  .model-input { width: 100%; }
+  .progress-chip { gap: 6px; padding: 2px 7px; }
   .progress-chip-track { width: 34px; }
 }
 

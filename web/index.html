@@ -25,7 +25,7 @@
   <link id="hljsLight" href="vendor/highlight/github.min.css?v=11.10.0" rel="stylesheet" disabled>
   <link href="css/app.css" rel="stylesheet">
 </head>
-<body class="vh-100 overflow-hidden">
+<body class="overflow-hidden">
 
 <!-- ── Admin login gate ─────────────────────────────────────────────────
      Shown before anything else loads when the instance has a password set.
@@ -52,7 +52,7 @@
   </form>
 </div>
 
-<div class="workspace d-flex vh-100">
+<div class="workspace d-flex">
 
   <!-- ── Project rail ─────────────────────────────────────────────── -->
   <aside class="project-rail d-flex flex-column align-items-center flex-shrink-0">
@@ -103,6 +103,12 @@
 
     <!-- Session tabs -->
     <header class="session-bar d-flex align-items-center flex-shrink-0">
+      <!-- Narrow screens only: the rail becomes a drawer, so it needs a trigger
+           that does not steal width from the tabs. -->
+      <button id="railToggleBtn" class="rail-toggle flex-shrink-0" type="button"
+              title="Projects" aria-label="Open project list">
+        <i class="bi bi-list"></i>
+      </button>
       <div id="sessionTabs" class="session-tabs d-flex align-items-center flex-grow-1 min-w-0"></div>
       <button id="newSessionBtn" class="tabs-add flex-shrink-0" type="button" title="New chat">
         <i class="bi bi-plus-lg"></i>
@@ -125,25 +131,29 @@
       <!-- Chat -->
       <main class="chat-panel d-flex flex-column flex-grow-1 min-w-0">
         <div class="chat-controls d-flex align-items-center flex-shrink-0">
-          <div class="provider-control" id="providerControl">
-            <i class="bi bi-router"></i>
-            <select id="sessionProviderSelect" class="provider-select" aria-label="Provider"
-                    title="Provider for this chat"></select>
-          </div>
-          <div class="model-control">
-            <i class="bi bi-cpu"></i>
-            <input id="modelInput" class="model-input" list="modelOptions" spellcheck="false"
-                   autocomplete="off" placeholder="model id" aria-label="Model"
-                   title="Model (Ctrl+Shift+/)">
-            <datalist id="modelOptions">
-              <option value="qwen/qwen-2.5-coder-32b-instruct"></option>
-              <option value="anthropic/claude-sonnet-4.5"></option>
-              <option value="openai/gpt-5"></option>
-              <option value="google/gemini-2.5-pro"></option>
-              <option value="deepseek/deepseek-chat-v3.1"></option>
-              <option value="x-ai/grok-4"></option>
-              <option value="meta-llama/llama-4-maverick"></option>
-            </datalist>
+          <!-- Two groups so a narrow layout can break the bar into rows without
+               reordering the DOM: models first, then mode and run state. -->
+          <div class="controls-main d-flex align-items-center">
+            <div class="provider-control" id="providerControl">
+              <i class="bi bi-router"></i>
+              <select id="sessionProviderSelect" class="provider-select" aria-label="Provider"
+                      title="Provider for this chat"></select>
+            </div>
+            <div class="model-control">
+              <i class="bi bi-cpu"></i>
+              <input id="modelInput" class="model-input" list="modelOptions" spellcheck="false"
+                     autocomplete="off" placeholder="model id" aria-label="Model"
+                     title="Model (Ctrl+Shift+/)">
+              <datalist id="modelOptions">
+                <option value="qwen/qwen-2.5-coder-32b-instruct"></option>
+                <option value="anthropic/claude-sonnet-4.5"></option>
+                <option value="openai/gpt-5"></option>
+                <option value="google/gemini-2.5-pro"></option>
+                <option value="deepseek/deepseek-chat-v3.1"></option>
+                <option value="x-ai/grok-4"></option>
+                <option value="meta-llama/llama-4-maverick"></option>
+              </datalist>
+            </div>
           </div>
 
           <div id="modeToggle" class="mode-toggle flex-shrink-0" role="group" aria-label="Operating mode"
@@ -152,10 +162,10 @@
             <button type="button" data-mode="BUILD">BUILD</button>
           </div>
 
-          <div class="ms-auto d-flex align-items-center gap-2">
+          <div class="chat-controls-status ms-auto d-flex align-items-center gap-2">
             <!-- The turn's progress lives here rather than in the Inspector: this
-                 bar is visible at every width, and the card only exists above
-                 1200px. It measures the checklist, so it is hidden without tasks. -->
+                 bar is visible at every width and the Inspector may be closed.
+                 It measures the checklist, so it is hidden without tasks. -->
             <span id="progressChip" class="progress-chip d-none" data-state="idle" role="button" tabindex="0"
                   title="Checklist progress — click to open it">
               <span class="progress-chip-track"><span id="progressChipFill" class="progress-chip-fill"></span></span>
@@ -231,7 +241,7 @@
       <!-- Right sidebar -->
       <!-- The Inspector starts hidden: panel-hidden is in the markup so the panel
            never flashes before init() reads the stored preference. -->
-      <aside id="contextPanel" class="context-panel d-none d-xl-flex panel-hidden flex-column flex-shrink-0">
+      <aside id="contextPanel" class="context-panel panel-hidden flex-column flex-shrink-0">
         <div class="panel-top">
           <span class="panel-title">Inspector</span>
           <button id="collapsePanelBtn" class="panel-icon-btn" type="button" title="Hide inspector panel" aria-label="Hide inspector panel">
@@ -862,6 +872,10 @@
     </div>
   </form>
 </div>
+
+<!-- Shared scrim for the two off-canvas panels (project rail and Inspector).
+     Keeping one node for both means only one panel can be open at a time. -->
+<div id="drawerBackdrop" class="drawer-backdrop d-none"></div>
 
 <div id="toasts" class="toast-container position-fixed bottom-0 end-0 p-3"></div>
 

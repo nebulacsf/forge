@@ -363,8 +363,12 @@ async function init() {
   }
   initFilesCard();
   initUsageCard();
-  // The Inspector is opt-in: only an explicit "shown" choice reopens it.
-  setPanelHidden(localStorage.getItem('forge.panelHidden') !== '0', { persist: false });
+  // The Inspector is opt-in: only an explicit "shown" choice reopens it. On a
+  // narrow screen it always starts closed, because there it covers the chat
+  // instead of sitting beside it (and that call does not touch the preference).
+  setPanelHidden(narrowLayout() || localStorage.getItem('forge.panelHidden') !== '0', { persist: false });
+  syncAppHeight();
+  initDrawers();
   bindEvents();
   if (window.bootstrap) {
     projectModal = new bootstrap.Modal($('projectModal'));
@@ -636,9 +640,15 @@ function renderProjects() {
     btn.className = 'project-btn' + (project.id === state.activeProjectId ? ' active' : '');
     btn.style.setProperty('--pc', project.icon_color || '#6c8cff');
     btn.textContent = initials(project.name);
+    // The wide layout shows initials only; inside the drawer the CSS prints this
+    // label so a phone user can tell two projects apart.
+    btn.dataset.label = project.name || '';
     btn.title = `${project.name}\n${project.path}`;
     btn.setAttribute('aria-label', project.name);
     btn.addEventListener('click', () => {
+      // Picking a project from the drawer closes it: the chat is what the user
+      // wants next, and the scrim would otherwise stay over it.
+      setRailOpen(false);
       if (project.id !== state.activeProjectId) selectProject(project.id, { autoCreate: true });
     });
     btn.addEventListener('contextmenu', (e) => {
@@ -803,14 +813,106 @@ function toggleTheme() {
   applyTheme(current === 'dark' ? 'light' : 'dark');
 }
 
+// The stored panel preference describes the wide layout, where the Inspector is
+// a column. Under this width it is an overlay, so opening or closing it there
+// must not overwrite what the desktop layout will restore.
+const NARROW_QUERY = '(max-width: 1199.98px)';
+
+function narrowLayout() {
+  return !!(window.matchMedia && window.matchMedia(NARROW_QUERY).matches);
+}
+
+// syncDrawerBackdrop keeps the one shared scrim in sync with whichever
+// off-canvas panel is open. A single scrim is also what makes the two panels
+// mutually exclusive: there is only one drawer slot in body.dataset.
+function syncDrawerBackdrop() {
+  const backdrop = $('drawerBackdrop');
+  if (!backdrop) return;
+  const drawer = document.body.dataset.drawer || '';
+  // Above the breakpoint the Inspector sits in the flow and needs no scrim.
+  const open = narrowLayout() && (drawer === 'rail' || drawer === 'panel');
+  backdrop.classList.toggle('d-none', !open);
+}
+
+// setRailOpen slides the project rail out as a drawer on narrow screens. It is
+// plain session state: nothing about "the rail is open" is worth persisting.
+function setRailOpen(open) {
+  const rail = document.querySelector('.project-rail');
+  if (rail) rail.classList.toggle('is-open', open);
+  if (open) document.body.dataset.drawer = 'rail';
+  else if (document.body.dataset.drawer === 'rail') delete document.body.dataset.drawer;
+  syncDrawerBackdrop();
+}
+
 function setPanelHidden(hidden, { persist = true } = {}) {
   const panel = $('contextPanel');
   const show = $('showPanelBtn');
   if (panel) panel.classList.toggle('panel-hidden', hidden);
   if (show) show.classList.toggle('d-none', !hidden);
-  if (persist) {
+  // Showing the Inspector takes the drawer slot, so the rail closes first.
+  if (!hidden) {
+    setRailOpen(false);
+    document.body.dataset.drawer = 'panel';
+  } else if (document.body.dataset.drawer === 'panel') {
+    delete document.body.dataset.drawer;
+  }
+  syncDrawerBackdrop();
+  if (persist && !narrowLayout()) {
     try { localStorage.setItem('forge.panelHidden', hidden ? '1' : '0'); } catch { /* ignore */ }
   }
+}
+
+// initDrawers wires the triggers shared by both off-canvas panels: the rail
+// toggle, the scrim and Escape all funnel into the same two functions.
+function initDrawers() {
+  const toggle = $('railToggleBtn');
+  if (toggle) toggle.addEventListener('click', () => setRailOpen(!document.querySelector('.project-rail')?.classList.contains('is-open')));
+  const backdrop = $('drawerBackdrop');
+  if (backdrop) backdrop.addEventListener('click', () => { setRailOpen(false); setPanelHidden(true); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    // A modal owns Escape while it is open; this only handles the drawers.
+    if (document.body.classList.contains('modal-open')) return;
+    if (!document.body.dataset.drawer || !narrowLayout()) return;
+    setRailOpen(false);
+    setPanelHidden(true);
+  });
+  // The visible viewport changes when the keyboard opens, when the browser chrome
+  // collapses and on rotation; every one of those must re-measure --app-h. A
+  // resize that crosses the breakpoint also drops the drawer state, because on a
+  // wide layout the rail and the Inspector are part of the flow, not overlays.
+  const onViewport = () => {
+    syncAppHeight();
+    if (!narrowLayout()) {
+      setRailOpen(false);
+      if (document.body.dataset.drawer) delete document.body.dataset.drawer;
+      syncDrawerBackdrop();
+    } else if (!$('contextPanel')?.classList.contains('panel-hidden')) {
+      // Shrinking the window turns an open column into an overlay; it needs the
+      // scrim back or the chat would look unreachable behind it.
+      document.body.dataset.drawer = 'panel';
+      syncDrawerBackdrop();
+    }
+  };
+  window.addEventListener('resize', onViewport);
+  window.addEventListener('orientationchange', onViewport);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', onViewport);
+    window.visualViewport.addEventListener('scroll', onViewport);
+  }
+}
+
+// syncAppHeight pins the app to the visible viewport. dvh follows the browser
+// chrome, but the on-screen keyboard only moves visualViewport: without this the
+// composer stays below the keyboard while typing.
+let appHeight = 0;
+
+function syncAppHeight() {
+  const vv = window.visualViewport;
+  const height = Math.round(vv ? vv.height : window.innerHeight);
+  if (height <= 0 || height === appHeight) return;
+  appHeight = height;
+  document.documentElement.style.setProperty('--app-h', `${height}px`);
 }
 
 function initFilesCard() {
@@ -1159,6 +1261,7 @@ function renderTabs() {
     hint.style.fontSize = '11px';
     hint.textContent = state.activeProjectId ? 'No open chats' : 'No project selected';
     bar.appendChild(hint);
+    renderTabsBadge();
     return;
   }
   for (const session of state.sessions) {
@@ -1241,6 +1344,41 @@ function renderTabs() {
     tab.appendChild(close);
     bar.appendChild(tab);
   }
+  renderTabsBadge();
+}
+
+// renderTabsBadge counts the chats a narrow layout hides — the CSS keeps only the
+// active tab visible — and paints the number on the manage-chats button, so a run
+// that finishes in another chat is still announced once the tabs are gone.
+function renderTabsBadge() {
+  const btn = $('manageSessionsBtn');
+  if (!btn) return;
+  let n = 0;
+  for (const session of state.sessions) {
+    if (session.id === state.activeSessionId) continue;
+    const view = viewFor(session.id);
+    if (runIndex.has(session.id) || view?.streaming || view?.finishedUnseen) n += 1;
+  }
+  // renderChrome repaints on every stream chunk, so the badge only touches the
+  // DOM when the number really changed.
+  const key = `${n}:${n > 0 ? 1 : 0}`;
+  if (btn.dataset.badgeKey === key) return;
+  btn.dataset.badgeKey = key;
+  let badge = btn.querySelector('.agents-badge');
+  if (!n) {
+    if (badge) badge.remove();
+    btn.classList.remove('has-agents');
+    btn.title = 'Manage all chats';
+    return;
+  }
+  if (!badge) {
+    badge = document.createElement('span');
+    badge.className = 'agents-badge';
+    btn.appendChild(badge);
+  }
+  badge.textContent = String(n);
+  btn.classList.add('has-agents');
+  btn.title = `Manage all chats — ${n} other chat${n === 1 ? '' : 's'} with activity`;
 }
 
 // Open the rename tab modal for the given session.
@@ -3444,13 +3582,6 @@ function checklistChipVisible(total) {
   return total > 0;
 }
 
-// checklistChipLive reports whether the checklist card can actually be opened:
-// the Inspector is display:none below 1200px, so the chip must not advertise a
-// click that would land on nothing.
-function checklistChipLive() {
-  return !!(window.matchMedia && window.matchMedia('(min-width: 1200px)').matches);
-}
-
 // applyChecklistState is the only writer of the card state, the progress chip
 // and the status line. renderChrome calls it too, so starting, resuming and
 // finishing a run repaint both surfaces even when no checklist event arrives.
@@ -3473,18 +3604,11 @@ function applyChecklistState(view) {
     // total is never 0 while the chip is visible, but a NaN width would leak an
     // invalid declaration into the stylesheet if it ever were.
     $('progressChipFill').style.width = total ? `${(done / total) * 100}%` : '0%';
-    // A read-only chip under 1200px: no focus stop and no pointer cursor on a
-    // control that cannot do anything.
-    const live = checklistChipLive();
-    if (live) {
-      chip.setAttribute('role', 'button');
-      chip.setAttribute('tabindex', '0');
-      chip.title = 'Checklist progress — click to open it';
-    } else {
-      chip.removeAttribute('role');
-      chip.removeAttribute('tabindex');
-      chip.title = 'Checklist progress — widen the window to open it';
-    }
+    // The Inspector opens at every width now, so the chip is always a real
+    // control and never has to strip its role.
+    chip.setAttribute('role', 'button');
+    chip.setAttribute('tabindex', '0');
+    chip.title = 'Checklist progress — click to open it';
   }
 
   const text = $('checklistStatusText');
@@ -3498,9 +3622,6 @@ function applyChecklistState(view) {
 // list: open the Inspector if the user had closed it, scroll the card into view
 // and put the caret in the field, so the click leaves the user able to act.
 function focusChecklist() {
-  // Below 1200px the Inspector cannot be shown at all; the chip is inert there
-  // and applyChecklistState already stripped its button role.
-  if (!checklistChipLive()) return;
   const card = $('checklistCard');
   const panel = $('contextPanel');
   if (!card || !panel) return;
@@ -3718,6 +3839,9 @@ function updateRunSummary() {
     el.classList.add('d-none');
     el.textContent = '';
   }
+  // The tab bar is hidden on a narrow layout, so this repaint is what keeps the
+  // manage-chats badge current while a background chat starts or finishes.
+  renderTabsBadge();
 }
 
 // activeStreaming reports whether the chat on screen has a live agent. The run
@@ -3882,7 +4006,10 @@ function hideEmpty() {
 function resizePrompt() {
   const el = $('promptInput');
   el.style.height = 'auto';
-  el.style.height = Math.min(el.scrollHeight, 230) + 'px';
+  // Mirrors the CSS cap: on a short viewport a 230px box would push the
+  // transcript out of sight, so the limit shrinks with the visible height.
+  const cap = Math.min(230, Math.round((window.visualViewport?.height || window.innerHeight) * 0.3));
+  el.style.height = Math.min(el.scrollHeight, Math.max(80, cap)) + 'px';
 }
 
 /* ── Attachments ("@" file picker) ───────────────────────────────── */
@@ -5989,11 +6116,16 @@ function bindEvents() {
     e.preventDefault();
     focusChecklist();
   });
-  // Crossing the 1200px breakpoint makes the chip interactive or inert again;
-  // repainting is all it takes because applyChecklistState owns the attributes.
-  const panelQuery = window.matchMedia ? window.matchMedia('(min-width: 1200px)') : null;
+  // The chip is always openable (the Inspector is an overlay on narrow screens);
+  // the breakpoint listener below only has to re-sync the drawer state.
+  const panelQuery = window.matchMedia ? window.matchMedia(NARROW_QUERY) : null;
   if (panelQuery) {
-    const onBreakpoint = () => scheduleChrome();
+    const onBreakpoint = () => {
+      setRailOpen(false);
+      if (!narrowLayout()) delete document.body.dataset.drawer;
+      syncDrawerBackdrop();
+      scheduleChrome();
+    };
     if (panelQuery.addEventListener) panelQuery.addEventListener('change', onBreakpoint);
     else if (panelQuery.addListener) panelQuery.addListener(onBreakpoint);
   }
