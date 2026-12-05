@@ -2474,3 +2474,61 @@ kbd {
     transition-duration: .01ms !important;
   }
 }
+
+/* ── Admin login gate ─────────────────────────────────────────────────
+   A full-screen overlay instead of a modal: the workspace underneath stays
+   unrendered and idle until the gate is passed. Colours come from the theme
+   tokens so it follows data-theme like everything else. */
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg-deep);
+}
+.auth-card {
+  width: 100%;
+  max-width: 340px;
+  padding: 26px 24px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.auth-mark { text-align: center; margin-bottom: 8px; }
+.auth-mark img { border-radius: 12px; }
+.auth-title {
+  margin: 0;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+.auth-sub {
+  margin: 4px 0 18px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.auth-card .form-label { font-size: 11.5px; color: var(--text-soft); }
+.auth-card .btn-accent { margin-top: 14px; }
+.auth-error {
+  margin-top: 10px;
+  padding: 7px 9px;
+  border: 1px solid rgba(217, 107, 107, .35);
+  border-radius: var(--radius-sm);
+  background: rgba(217, 107, 107, .1);
+  color: var(--red);
+  font-size: 11.5px;
+}
+.auth-foot {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.auth-foot code { color: var(--muted); }

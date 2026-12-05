@@ -87,6 +87,7 @@ Read the anchor before changing behavior; do not re-derive it.
 | Area | Anchor |
 | --- | --- |
 | HTTP routes | `Server.Handler`, `internal/server/router.go:71` |
+| Admin login gate | `Server.authMiddleware`, `internal/server/auth.go`; password in `ServerConfig.AdminPassword`, `internal/config/config.go:36` |
 | Tool specs / mode gating | `tools.Specs`, `tools.Allowed`, `internal/tools/tools.go:126` |
 | Tool execution | `Manager.ExecuteCall`, `internal/tools/tools.go:331` |
 | Path confinement | `Manager.resolve`, `internal/tools/tools.go:451` |
@@ -161,7 +162,12 @@ table-driven subtests for tool/prompt matrixes.
   text in a `0600` database. Keep it that way.
 - `--debug-llm` writes prompt and tool content to the log; treat that log as
   sensitive in any new code path too.
-- No authentication exists: keep the loopback bind default and warn on non-loopback.
+- There is exactly one account: the plain-text `admin_password` in `config.json`.
+  Do not add a users table, roles or per-user isolation — that is a design
+  change, not an increment. Keep the loopback bind default, keep `validate`
+  refusing a non-loopback host without a password, and never return the password
+  from the API (the UI sees a masked hint plus `password_set`, and `__KEEP__`
+  preserves the stored value on update).
 - Terms like "single binary", "no CGO", "no Node build step" and "offline UI" are
   product promises — a change that breaks one is a design change, not a detail.
 
@@ -169,7 +175,8 @@ table-driven subtests for tool/prompt matrixes.
 
 Startup: flags → config → logging → SQLite (WAL + migrate) → seed legacy
 `openrouter` profile when no provider row exists → embed assets → router → listen
-→ open browser if loopback → graceful shutdown.
+→ open browser if loopback → graceful shutdown. A non-loopback bind without an
+`admin_password` is fatal at this point, before the listener opens.
 
 One turn (`POST /api/chat/stream`): validate session/project → save the user
 message → build the tools manager → ensure the repo outline → capture project

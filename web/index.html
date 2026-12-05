@@ -26,6 +26,32 @@
   <link href="css/app.css" rel="stylesheet">
 </head>
 <body class="vh-100 overflow-hidden">
+
+<!-- ── Admin login gate ─────────────────────────────────────────────────
+     Shown before anything else loads when the instance has a password set.
+     It is an overlay rather than a modal because the workspace underneath it
+     must not fetch projects, models or config until the user is through. -->
+<div id="authGate" class="auth-gate d-none">
+  <form id="authForm" class="auth-card" autocomplete="on">
+    <div class="auth-mark"><img src="images/logo.png" alt="Forge" width="64" height="64"></div>
+    <h1 class="auth-title">Forge</h1>
+    <p class="auth-sub">This instance requires an admin password.</p>
+    <label for="authPassword" class="form-label">Admin password</label>
+    <div class="input-group">
+      <input id="authPassword" type="password" class="form-control" autocomplete="current-password" spellcheck="false" required>
+      <button id="toggleAuthPassword" class="btn btn-outline-secondary" type="button" title="Show / hide">
+        <i class="bi bi-eye"></i>
+      </button>
+    </div>
+    <div id="authError" class="auth-error d-none"></div>
+    <button id="authSubmit" type="submit" class="btn btn-accent w-100">Sign in</button>
+    <div class="auth-foot">
+      The password lives in <code>config.json</code>. Edit or clear
+      <code>admin_password</code> there to recover access.
+    </div>
+  </form>
+</div>
+
 <div class="workspace d-flex vh-100">
 
   <!-- ── Project rail ─────────────────────────────────────────────── -->
@@ -46,6 +72,9 @@
       </button>
       <button id="settingsBtn" class="rail-btn" type="button" title="Settings (Ctrl+Shift+,)">
         <i class="bi bi-gear"></i>
+      </button>
+      <button id="signOutBtn" class="rail-btn d-none" type="button" title="Sign out of this browser">
+        <i class="bi bi-box-arrow-right"></i>
       </button>
     </div>
   </aside>
@@ -765,6 +794,20 @@
                      title="Opens the UI in your default browser when Forge starts. Turn it off when running Forge as a background service or under a supervisor."></i>
                 </div>
                 <div class="form-text">Host/port changes take effect after restarting Forge.</div>
+              </div>
+              <div class="col-12">
+                <div class="setting-label">
+                  <label for="adminPassword" class="form-label">Admin password</label>
+                  <i class="bi bi-info-circle setting-tip" tabindex="0" role="img" aria-label="About the admin password"
+                     data-bs-toggle="tooltip" data-bs-placement="top" data-bs-container="body"
+                     title="Password this browser must supply to reach the UI and the API. Stored in plain text in config.json, which is written with 0600 permissions, so you can also set or clear it by editing the file. Minimum 8 characters. Leave the field blank to keep the current password; it is required before binding to anything other than 127.0.0.1."></i>
+                </div>
+                <input id="adminPassword" type="password" class="form-control" autocomplete="new-password" spellcheck="false" placeholder="Not set — no login required">
+                <div class="form-text">
+                  Leave blank to keep the current password. Saving a new one signs out every other
+                  browser. Exposing Forge beyond <code>127.0.0.1</code> requires it, and plain HTTP
+                  leaves the cookie interceptable — put a TLS proxy in front for real exposure.
+                </div>
               </div>
             </div>
           </section>

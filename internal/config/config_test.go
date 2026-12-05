@@ -306,3 +306,65 @@ func TestNormalizeHistoryZeroDisablesCap(t *testing.T) {
 			got.Defaults.HistoryMaxResult, got.Defaults.HistoryMaxArg)
 	}
 }
+
+func TestValidateRequiresPasswordOutsideLoopback(t *testing.T) {
+	cases := []struct {
+		name     string
+		host     string
+		password string
+		wantErr  bool
+	}{
+		{"loopback without password", "127.0.0.1", "", false},
+		{"localhost without password", "localhost", "", false},
+		{"ipv6 loopback without password", "::1", "", false},
+		{"all interfaces without password", "0.0.0.0", "", true},
+		{"lan address without password", "192.168.1.10", "", true},
+		{"all interfaces with password", "0.0.0.0", "hunter2-secret", false},
+		{"lan address with password", "192.168.1.10", "hunter2-secret", false},
+		{"too short even on loopback", "127.0.0.1", "short", true},
+		{"exactly the minimum", "0.0.0.0", "12345678", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Server.Host = c.host
+			cfg.Server.AdminPassword = c.password
+			err := validate(cfg)
+			if c.wantErr && err == nil {
+				t.Fatalf("validate(%s, %q) = nil, want an error", c.host, c.password)
+			}
+			if !c.wantErr && err != nil {
+				t.Fatalf("validate(%s, %q) = %v, want nil", c.host, c.password, err)
+			}
+		})
+	}
+}
+
+func TestNormalizeTrimsAdminPassword(t *testing.T) {
+	// A newline pasted while hand-editing config.json must not become part of
+	// the credential, or the user would be locked out by an invisible character.
+	c := Default()
+	c.Server.AdminPassword = "  hunter2-secret\n"
+	if got := normalize(c).Server.AdminPassword; got != "hunter2-secret" {
+		t.Fatalf("admin password = %q, want it trimmed", got)
+	}
+}
+
+func TestIsLoopbackHost(t *testing.T) {
+	cases := map[string]bool{
+		"127.0.0.1":    true,
+		"127.0.1.5":    true,
+		"localhost":    true,
+		"::1":          true,
+		"":             false, // an empty host binds every interface
+		"0.0.0.0":      false,
+		"::":           false,
+		"192.168.1.10": false,
+		"forge.local":  false,
+	}
+	for host, want := range cases {
+		if got := IsLoopbackHost(host); got != want {
+			t.Errorf("IsLoopbackHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

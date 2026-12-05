@@ -13,6 +13,13 @@ const state = {
   debugActive: false,
   llmDebugActive: false,
   apiKeySet: false,
+  // Admin login. `authRequired` mirrors the server's password gate;
+  // `authenticated` is what the login overlay reads to decide whether the
+  // workspace may start loading anything at all.
+  authRequired: false,
+  authenticated: true,
+  authBusy: false,
+  passwordSet: false,
   providers: [],
   activeProviderId: '',
   models: new Map(),
@@ -345,6 +352,15 @@ async function init() {
     marked.setOptions({ gfm: true, breaks: false });
   }
   applyTheme(localStorage.getItem('forge.theme') || 'dark', { persist: false });
+  // The gate comes first: below this point init() fetches config, providers,
+  // models and projects, which must not happen before the user is through.
+  // Its own listeners are bound here because bindEvents runs after the gate.
+  bindAuthEvents();
+  await checkAuth();
+  if (state.authRequired && !state.authenticated) {
+    showAuthGate();
+    return;
+  }
   initFilesCard();
   initUsageCard();
   // The Inspector is opt-in: only an explicit "shown" choice reopens it.
@@ -398,12 +414,119 @@ async function api(path, opts = {}) {
     data = null;
   }
   if (!res.ok) {
+    // A 401 from anywhere means the cookie expired or the password changed, so
+    // the only useful reaction is to send the user back to the login overlay.
+    // Login failures are a 401 too, but they belong to the gate itself: only a
+    // 401 from a regular endpoint means the session is gone.
+    if (res.status === 401 && !path.startsWith('/api/auth/')) requireLogin();
     const msg = (data && data.error) || `Request failed (${res.status})`;
     const err = new Error(msg);
     err.status = res.status;
     throw err;
   }
   return data;
+}
+
+/* ── Admin login ─────────────────────────────────────────────────── */
+
+// checkAuth asks the server whether a password is configured and whether this
+// browser already holds a valid session. It is public, so it works before the
+// gate is passed.
+async function checkAuth() {
+  try {
+    const data = await api('/api/auth/me');
+    state.authRequired = !!data.required;
+    state.authenticated = !!data.authenticated;
+  } catch {
+    // An unreachable server leaves the workspace on its normal error path
+    // rather than pretending a login is required.
+    state.authRequired = false;
+    state.authenticated = true;
+  }
+  $('signOutBtn').classList.toggle('d-none', !state.authRequired);
+}
+
+function bindAuthEvents() {
+  $('authForm').addEventListener('submit', submitLogin);
+  $('signOutBtn').addEventListener('click', signOut);
+  $('toggleAuthPassword').addEventListener('click', () => toggleSecretField('authPassword', 'toggleAuthPassword'));
+}
+
+// toggleSecretField flips one password input between hidden and visible and
+// swaps the eye icon, so both the login gate and the provider editor reuse it.
+function toggleSecretField(inputId, buttonId) {
+  const input = $(inputId);
+  const icon = $(buttonId).querySelector('i');
+  const hidden = input.type === 'password';
+  input.type = hidden ? 'text' : 'password';
+  if (icon) icon.className = hidden ? 'bi bi-eye-slash' : 'bi bi-eye';
+}
+
+function showAuthGate(message = '') {
+  state.authenticated = false;
+  const gate = $('authGate');
+  gate.classList.remove('d-none');
+  gate.classList.add('d-flex');
+  setAuthError(message);
+  $('signOutBtn').classList.add('d-none');
+  setTimeout(() => $('authPassword').focus(), 120);
+}
+
+function hideAuthGate() {
+  const gate = $('authGate');
+  gate.classList.add('d-none');
+  gate.classList.remove('d-flex');
+  setAuthError('');
+  $('authPassword').value = '';
+}
+
+function setAuthError(message) {
+  const el = $('authError');
+  el.textContent = message || '';
+  el.classList.toggle('d-none', !message);
+}
+
+// requireLogin is what api() calls on a 401: it drops the workspace back to the
+// overlay without reloading, so a long streaming turn cannot keep running on a
+// dead session.
+function requireLogin() {
+  if (!state.authRequired) return;
+  state.authenticated = false;
+  showAuthGate('Your session expired — sign in again');
+}
+
+async function submitLogin(e) {
+  e.preventDefault();
+  if (state.authBusy) return;
+  const password = $('authPassword').value;
+  if (!password) return;
+  const btn = $('authSubmit');
+  state.authBusy = true;
+  btn.disabled = true;
+  setAuthError('');
+  try {
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
+    state.authenticated = true;
+    hideAuthGate();
+    // init() bailed out at the gate, so the whole workspace still has to load.
+    await init();
+  } catch (err) {
+    setAuthError(err.message);
+    $('authPassword').select();
+  } finally {
+    state.authBusy = false;
+    btn.disabled = false;
+  }
+}
+
+async function signOut() {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // The cookie is dropped client-side either way.
+  }
+  state.authenticated = false;
+  if (state.authRequired) showAuthGate();
 }
 
 async function loadConfig() {
@@ -414,6 +537,9 @@ async function loadConfig() {
   state.debugActive = !!data.debug;
   state.llmDebugActive = !!data.llm_debug;
   state.apiKeySet = !!data.api_key_set;
+  state.passwordSet = !!data.password_set;
+  state.authRequired = !!data.auth_required;
+  $('signOutBtn').classList.toggle('d-none', !state.authRequired);
   state.appVersion = data.version || '';
   // The footer can mount before the config arrives, so repaint it here too.
   renderModeHint();
@@ -4753,6 +4879,12 @@ function openSettings() {
   $('serverHost').value = cfg.server.host || '127.0.0.1';
   $('serverPort').value = cfg.server.port || 7890;
   $('autoBrowser').checked = !!cfg.server.auto_open_browser;
+  // The stored password is never sent to the browser, so the field always opens
+  // empty and the placeholder reports whether one exists.
+  $('adminPassword').value = '';
+  $('adminPassword').placeholder = state.passwordSet
+    ? 'Password set — leave blank to keep it'
+    : 'Not set — no login required';
   $('browserNotifications').checked = !!cfg.defaults.browser_notifications;
   renderNotificationStatus();
   $('debugToggle').checked = !!cfg.server.debug || !!state.debugActive;
@@ -4826,6 +4958,10 @@ async function saveSettings(e) {
   cfg.server.host = $('serverHost').value.trim();
   cfg.server.port = Number($('serverPort').value) || 7890;
   cfg.server.auto_open_browser = $('autoBrowser').checked;
+  // An empty or masked field keeps the stored password: the server treats both
+  // as "unchanged", which is what makes the field safe to leave alone.
+  const adminPassword = $('adminPassword').value.trim();
+  cfg.server.admin_password = adminPassword || '__KEEP__';
   cfg.defaults.browser_notifications = $('browserNotifications').checked;
   cfg.server.debug = $('debugToggle').checked;
   cfg.server.debug_llm = $('debugLLMToggle').checked;
@@ -4850,8 +4986,15 @@ async function saveSettings(e) {
     state.debugActive = !!data.debug;
     state.llmDebugActive = !!data.llm_debug;
     state.apiKeySet = !!data.api_key_set;
+    state.passwordSet = !!data.password_set;
+    state.authRequired = !!data.auth_required;
+    $('signOutBtn').classList.toggle('d-none', !state.authRequired);
+    $('adminPassword').value = '';
     if (settingsModal) settingsModal.hide();
     toast('Settings saved', 'success');
+    if (before.server.admin_password !== state.config.server.admin_password) {
+      toast('Admin password updated — other browsers must sign in again', 'success');
+    }
     if (before.server.debug !== state.config.server.debug) {
       toast(state.config.server.debug ? 'Debug logging enabled' : 'Debug logging disabled', 'success');
     }
@@ -4908,6 +5051,8 @@ function resetDefaults() {
   $('serverHost').value = '127.0.0.1';
   $('serverPort').value = 7890;
   $('autoBrowser').checked = true;
+  // The admin password is deliberately left alone: "restore defaults" must never
+  // be able to lock the user out of their own instance.
   $('browserNotifications').checked = false;
   $('debugToggle').checked = false;
   $('debugLLMToggle').checked = false;

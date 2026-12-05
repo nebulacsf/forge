@@ -33,6 +33,12 @@ type ServerConfig struct {
 	// request and response payload sent to the model is written to the log.
 	DebugLLM bool   `json:"debug_llm"`
 	LogFile  string `json:"log_file"`
+	// AdminPassword gates the API and the UI behind a login. It is stored in
+	// plain text on purpose: config.json is written 0600, forgetting the
+	// password must stay recoverable by editing the file, and there is exactly
+	// one account. An empty value means "no login", which validate refuses to
+	// combine with a non-loopback bind.
+	AdminPassword string `json:"admin_password"`
 }
 
 type ProvidersConfig struct {
@@ -302,6 +308,9 @@ func normalize(c Config) Config {
 	c.Providers.OpenRouter.BaseURL = strings.TrimRight(strings.TrimSpace(c.Providers.OpenRouter.BaseURL), "/")
 	c.Providers.OpenRouter.APIKey = strings.TrimSpace(c.Providers.OpenRouter.APIKey)
 	c.Server.LogFile = strings.TrimSpace(c.Server.LogFile)
+	// The password is trimmed so a newline pasted while hand-editing the file
+	// cannot silently become part of the credential.
+	c.Server.AdminPassword = strings.TrimSpace(c.Server.AdminPassword)
 
 	if strings.TrimSpace(c.Defaults.Model) == "" {
 		c.Defaults.Model = d.Defaults.Model
@@ -414,7 +423,31 @@ func validate(c Config) error {
 	if strings.TrimSpace(c.Defaults.Model) == "" {
 		return fmt.Errorf("default model cannot be empty")
 	}
+	pw := strings.TrimSpace(c.Server.AdminPassword)
+	if pw != "" && len(pw) < MinAdminPasswordLength {
+		return fmt.Errorf("admin password must be at least %d characters", MinAdminPasswordLength)
+	}
+	// Exposing Forge beyond loopback hands the API, its stored API keys and the
+	// filesystem tools to anyone who can reach the port, so the login is not
+	// optional in that case.
+	if pw == "" && !IsLoopbackHost(c.Server.Host) {
+		return fmt.Errorf("admin password is required when the host is not a loopback address (bind %q): set one here first, or edit admin_password in config.json", c.Server.Host)
+	}
 	return nil
+}
+
+// MinAdminPasswordLength is the shortest accepted admin password. Anything
+// shorter makes the protection on a non-loopback bind decorative.
+const MinAdminPasswordLength = 8
+
+// IsLoopbackHost reports whether binding to host keeps Forge unreachable from
+// the network. An empty host means "all interfaces", so it is not loopback.
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasPrefix(h, "127.") || h == "[::1]"
 }
 
 func expandHome(p string) string {

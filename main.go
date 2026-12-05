@@ -106,6 +106,12 @@ func main() {
 	if port < 1 || port > 65535 {
 		logx.Fatalf("invalid port %d", port)
 	}
+	// The --host flag is a startup override and is never persisted, so the
+	// configuration validator cannot be the only guard: refuse to start an
+	// exposed instance with no login rather than serving API keys to the LAN.
+	if !config.IsLoopbackHost(host) && strings.TrimSpace(cfg.Server.AdminPassword) == "" {
+		logx.Fatalf("refusing to bind %q without an admin password: set one in Settings while bound to 127.0.0.1, or edit admin_password in %s", host, cfgMgr.Path())
+	}
 
 	dbPath, err := config.DBPath()
 	if err != nil {
@@ -139,8 +145,10 @@ func main() {
 	}
 	url := "http://" + net.JoinHostPort(displayHost, strconv.Itoa(port))
 	logx.Info("forge ready", "url", url, "config", cfgMgr.Path(), "db", dbPath)
-	if !isLoopback(host) {
-		logx.Warn("bound to a non-loopback address with no authentication; only expose Forge on trusted networks", "host", host)
+	if strings.TrimSpace(cfg.Server.AdminPassword) != "" {
+		logx.Info("admin login is required", "password_length", len(cfg.Server.AdminPassword))
+	} else {
+		logx.Warn("no admin password set: the API is usable without a login; set one before exposing Forge beyond 127.0.0.1", "host", host)
 	}
 
 	srv := &http.Server{
@@ -150,7 +158,7 @@ func main() {
 	}
 
 	if cfg.Server.AutoOpenBrowser && !noBrowser {
-		if isLoopback(host) {
+		if config.IsLoopbackHost(host) {
 			go func() {
 				time.Sleep(350 * time.Millisecond)
 				if err := openBrowser(url); err != nil {
@@ -195,11 +203,6 @@ func buildVersion() string {
 		return "dev"
 	}
 	return v
-}
-
-func isLoopback(host string) bool {
-	h := strings.TrimSpace(host)
-	return h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasPrefix(h, "127.")
 }
 
 func envBool(name string) bool {

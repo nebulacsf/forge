@@ -485,11 +485,30 @@ can reduce the hit rate.
 
 ## Security notes
 
-Forge has no authentication and can read and write the registered project
-directories. It binds to `127.0.0.1` by default and prints a warning if you bind
-it to a non-loopback address; only do that on a trusted network. Provider API
-keys are stored in plain text in `forge.db` (mode `0600`) and are never included
-in logs or API responses.
+Forge can read and write the registered project directories, so anybody who
+reaches its port controls the machine it runs on.
+
+**Admin password.** Set one in **Settings → Local server → Admin password** (or
+by editing `admin_password` in `config.json`). While a password is configured,
+every route under `/api/` — REST and SSE alike — requires a login, and the UI
+shows a full-screen password gate before it loads anything. The session is a
+signed `HttpOnly` cookie valid for 30 days, renewed on use; changing the password
+invalidates every outstanding cookie. A stray value empties the field: leave it
+blank in Settings to keep the current password, and clear it in `config.json` to
+turn the login off again. Five wrong attempts from one address block it for 30
+seconds. The password is stored in plain text in a `0600` file on purpose — it is
+the recovery path — and it is never returned by the API, which only reports
+whether one is set.
+
+**Exposure.** Forge binds to `127.0.0.1` by default and *refuses* to save or
+start with a non-loopback host when no admin password is configured, because that
+combination publishes the API, the stored provider API keys and the filesystem
+tools to the whole network. When you do expose it, put a TLS reverse proxy in
+front: the session cookie is only marked `Secure` when Forge itself sees TLS, so
+plain HTTP leaves the credential interceptable on the wire.
+
+Provider API keys are stored in plain text in `forge.db` (mode `0600`) and are
+never included in logs or API responses.
 
 ## Tests
 

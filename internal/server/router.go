@@ -46,6 +46,10 @@ type Server struct {
 	// and served to the UI so the footer can show what is running.
 	version string
 
+	// loginLimiter bounds password guessing by address. It is ephemeral state
+	// on purpose: it must not survive a restart nor reach SQLite.
+	loginLimiter *loginLimiter
+
 	modelsMu    sync.Mutex
 	modelsCache map[string]modelCacheEntry
 	// fallbackMu guards the OpenRouter catalog used to complete context windows
@@ -67,12 +71,13 @@ type modelCacheEntry struct {
 
 func New(cfg *config.Manager, st *store.Store, web fs.FS, version string) *Server {
 	s := &Server{
-		cfg:         cfg,
-		store:       st,
-		web:         web,
-		runs:        newRunRegistry(),
-		version:     version,
-		modelsCache: map[string]modelCacheEntry{},
+		cfg:          cfg,
+		store:        st,
+		web:          web,
+		runs:         newRunRegistry(),
+		version:      version,
+		loginLimiter: newLoginLimiter(),
+		modelsCache:  map[string]modelCacheEntry{},
 	}
 	s.seedProviders()
 	return s
@@ -83,6 +88,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", s.handleHealth)
+	// The login endpoints are the only ones reachable without a session; see
+	// authMiddleware for why everything else under /api/ is gated.
+	mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("PUT /api/config", s.handlePutConfig)
 	mux.HandleFunc("GET /api/models", s.handleListModels)
@@ -140,7 +150,9 @@ func (s *Server) Handler() http.Handler {
 		fileServer.ServeHTTP(w, r)
 	}))
 
-	return loggingMiddleware(recoverMiddleware(securityHeaders(mux)))
+	// Auth sits inside the logging and recover decorators so a rejected request
+	// is still logged and a panic inside the check still becomes a 500.
+	return loggingMiddleware(recoverMiddleware(securityHeaders(s.authMiddleware(mux))))
 }
 
 // statusRecorder captures the response status and size for request logging.
@@ -279,15 +291,21 @@ func (s *Server) publicConfig() map[string]any {
 		set = p.APIKey != ""
 	}
 	cfg.Providers.OpenRouter.APIKey = maskAPIKey(cfg.Providers.OpenRouter.APIKey)
+	// The admin password follows the same contract as the API key: the browser
+	// only learns whether one is set, never the value itself.
+	passwordSet := cfg.Server.AdminPassword != ""
+	cfg.Server.AdminPassword = maskAPIKey(cfg.Server.AdminPassword)
 	logPath, _ := config.LogPath(cfg)
 	return map[string]any{
-		"config":      cfg,
-		"path":        s.cfg.Path(),
-		"api_key_set": set,
-		"log_path":    logPath,
-		"version":     s.version,
-		"debug":       logx.DebugEnabled(),
-		"llm_debug":   logx.LLMEnabled(),
+		"config":        cfg,
+		"path":          s.cfg.Path(),
+		"api_key_set":   set,
+		"password_set":  passwordSet,
+		"auth_required": passwordSet,
+		"log_path":      logPath,
+		"version":       s.version,
+		"debug":         logx.DebugEnabled(),
+		"llm_debug":     logx.LLMEnabled(),
 	}
 }
 
@@ -583,6 +601,15 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		strings.Contains(incoming.Providers.OpenRouter.APIKey, "••") {
 		incoming.Providers.OpenRouter.APIKey = current.Providers.OpenRouter.APIKey
 	}
+	// The admin password follows the same contract: an empty or masked value
+	// keeps the stored one. Clearing it means turning the login off, which is
+	// deliberately not reachable from a form that is saved on every change —
+	// it requires editing admin_password in config.json.
+	if incoming.Server.AdminPassword == "" ||
+		incoming.Server.AdminPassword == keepAPIKey ||
+		strings.Contains(incoming.Server.AdminPassword, "••") {
+		incoming.Server.AdminPassword = current.Server.AdminPassword
+	}
 	if err := s.cfg.Update(incoming); err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
@@ -590,6 +617,12 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	next := s.cfg.Get()
 	logx.ApplyDebug(next.Server.Debug || next.Server.DebugLLM)
 	logx.ApplyLLM(next.Server.DebugLLM)
+	// A new password invalidates every outstanding cookie, including the one
+	// that signed this request, so the browser that made the change gets a
+	// fresh session instead of being thrown back to the gate.
+	if next.Server.AdminPassword != current.Server.AdminPassword && next.Server.AdminPassword != "" {
+		setAuthCookie(w, r, next.Server.AdminPassword)
+	}
 	if current.Providers.OpenRouter.BaseURL != next.Providers.OpenRouter.BaseURL ||
 		current.Providers.OpenRouter.APIKey != next.Providers.OpenRouter.APIKey {
 		s.invalidateModels()
