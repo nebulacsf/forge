@@ -19,19 +19,23 @@ make build      # CGO_ENABLED=0, stripped static binary at ./forge
 make run        # build, then start and open the browser
 make test       # unit/integration tests
 make vet
-make install    # copy that binary to /usr/local/bin (needs sudo)
-make uninstall  # remove it again
+make build && sudo make install   # build as you, install to /usr/local/bin as root
+make uninstall                    # remove it again
 make vendor     # re-download the pinned frontend assets (only when bumping versions)
 ```
 
 `make install` copies the binary produced by `make build` instead of running
 `go install`, so the destination is a fixed path a service can point at and
-`forge --version` reports the build you just tested. `PREFIX` moves the tree and
-`DESTDIR` stages it:
+`forge --version` reports the build you just tested. Build first as yourself:
+under `sudo` the `PATH` becomes sudo's `secure_path`, which has no Go — and a
+build as root would leave root-owned files in the tree — so `sudo make install`
+only copies. Run `make install` without sudo and it refuses with a hint instead
+of printing a raw permission error. `PREFIX` moves the tree and `DESTDIR` stages
+it:
 
 ```bash
-sudo make install                        # /usr/local/bin/forge
-make install PREFIX="$HOME/.local"       # ~/.local/bin/forge, no root needed
+make build && sudo make install            # /usr/local/bin/forge
+make install PREFIX="$HOME/.local"         # ~/.local/bin/forge, no root needed
 make install DESTDIR=/tmp/pkg PREFIX=/usr  # packaging stage, no root needed
 ```
 
@@ -52,7 +56,7 @@ Configured host/port are used when the flags are omitted.
 running without a terminal:
 
 ```bash
-sudo make install                 # binary at /usr/local/bin/forge
+make build && sudo make install   # binary at /usr/local/bin/forge
 sudo ./scripts/service.sh install # write, enable and start forge.service
 ./scripts/service.sh status       # installed / enabled / active, no root needed
 sudo ./scripts/service.sh uninstall

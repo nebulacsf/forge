@@ -48,7 +48,10 @@ scripts/service.sh install|uninstall|status  # systemd unit, needs root to write
 ```
 
 `make install` and `make uninstall` never escalate privileges; they print the
-`sudo` hint instead. `scripts/service.sh` writes `/etc/systemd/system/forge.service`
+`sudo` hint instead. Never build as root: sudo's `secure_path` has no Go and the
+artifacts would end up root-owned, so the recipe drops its `build` dependency when
+invoked as root — build as your user, then `sudo make install` only copies.
+`scripts/service.sh` writes `/etc/systemd/system/forge.service`
 running as the invoking user with `FORGE_HOME` pointing at that user's `~/.forge`,
 so the service and `make run` share one config and one database.
 
