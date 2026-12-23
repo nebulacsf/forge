@@ -467,6 +467,52 @@ func TestChatStreamPlanRejectsPseudoToolCallDuringResearch(t *testing.T) {
 	}
 }
 
+// TestPlanPromptGatesBuildSwitchMarkers pins the contract the frontend depends
+// on to decide whether to offer "Switch to BUILD": only the actionable plan
+// branch may emit the "Implementation Plan" section and the closing BUILD line,
+// and the discussion branch must forbid them. Losing either half would bring
+// back the card after every explanatory answer.
+func TestPlanPromptGatesBuildSwitchMarkers(t *testing.T) {
+	prompt := buildSystemPrompt(promptOptions{
+		project:       store.Project{Name: "demo", Path: "/tmp/demo"},
+		session:       store.Session{Mode: "PLAN"},
+		planRounds:    8,
+		planToolCalls: 24,
+	})
+
+	discussionStart := strings.Index(prompt, "Exploratory / Architectural Discussion")
+	if discussionStart < 0 {
+		t.Fatalf("PLAN prompt lost the discussion branch:\n%s", prompt)
+	}
+	planStart := strings.Index(prompt, "Actionable Implementation Plan")
+	if planStart < 0 || planStart < discussionStart {
+		t.Fatalf("PLAN prompt lost the actionable plan branch:\n%s", prompt)
+	}
+	discussion := prompt[discussionStart:planStart]
+
+	if !strings.Contains(discussion, "## Implementation Plan") ||
+		!strings.Contains(discussion, "Ready to implement") {
+		t.Error("the discussion branch must name both markers it is not allowed to emit")
+	}
+	if !strings.Contains(discussion, "do NOT include") {
+		t.Error("the discussion branch must forbid the plan markers explicitly")
+	}
+
+	actionable := prompt[planStart:]
+	if !strings.Contains(actionable, "## Implementation Plan") {
+		t.Error("the actionable branch must still require the Implementation Plan section")
+	}
+	if !strings.Contains(actionable, "Ready to implement — switch to BUILD to apply this plan.") {
+		t.Error("the actionable branch must still require the closing BUILD line")
+	}
+
+	final := buildFinalPlanNote("research budget exhausted", 8, 24, 8, 24, 1, true)
+	if !strings.Contains(final, "## Implementation Plan") ||
+		!strings.Contains(final, "Ready to implement — switch to BUILD to apply this plan.") {
+		t.Errorf("forced PLAN answer lost the marker contract:\n%s", final)
+	}
+}
+
 // TestBuildSystemPromptInjectsStoredPlan keeps the session plan in the stable
 // prefix for BUILD only: a re-planning PLAN turn must not be anchored to the
 // previous plan, and pruning/compaction must not be able to remove it.

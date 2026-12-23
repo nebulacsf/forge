@@ -102,6 +102,7 @@ function makeView(sessionId, projectId = 0) {
     toolCards: new Map(),
     sawCancelled: false,
     turnHadContent: false,
+    turnFinalContent: '',
     turnHadError: false,
     turnReasoningOnly: false,
     turnRound: 0,
@@ -291,7 +292,7 @@ const VIEW_DEFAULTS = {
 
 for (const field of [
   'streaming', 'stopRequested', 'attached', 'finishedUnseen', 'abort', 'currentRound',
-  'toolCards', 'sawCancelled', 'turnHadContent', 'turnHadError', 'turnReasoningOnly',
+  'toolCards', 'sawCancelled', 'turnHadContent', 'turnFinalContent', 'turnHadError', 'turnReasoningOnly',
   'turnRound', 'turnLimit', 'turnSegment', 'turnSegmentSize', 'messageIndex',
   'answerIndex',
   'sessionTimeBase', 'turnBaseTime', 'turnStartedAt', 'turnElapsedMs', 'turnClock',
@@ -1466,6 +1467,22 @@ function messageHasToolCalls(msg) {
   }
 }
 
+// messageIsActionablePlan reports whether a PLAN reply actually delivered the
+// actionable deliverable. The PLAN prompt requires two unmistakable structural
+// markers (the "Implementation Plan" section and the closing BUILD line), so a
+// discussion, a trade-off analysis or an answer to a question never qualifies:
+// the "Plan ready" card must only appear when there is a plan to apply.
+function messageIsActionablePlan(text) {
+  const t = String(text || '');
+  if (!t.trim()) return false;
+  // A heading named "Implementation Plan" at level 2-4.
+  if (/^#{2,4}\s+implementation\s+plan\s*$/im.test(t)) return true;
+  // The closing line the prompt asks the model to end the plan with, tolerating
+  // different dashes and spacing between "ready to implement" and "switch to BUILD".
+  if (/ready\s+to\s+implement[\s\S]{0,80}?switch\s+to\s+build/i.test(t)) return true;
+  return false;
+}
+
 // buildTranscriptPlan turns the persisted transcript into the chronological list
 // of things to draw: messages plus the compaction cards that mark where the
 // context boundary sits. Compactions are placed in the plan, not by the painter,
@@ -1533,7 +1550,7 @@ function finishTranscriptChrome(view, messages, hasContent, forceScroll = true) 
   document.title = `${state.session?.title || 'Forge'} · Forge`;
   const last = messages[messages.length - 1];
   if (state.session?.mode === 'PLAN' && last?.role === 'assistant' &&
-      (last.content || '').trim() && !messageHasToolCalls(last) && !hasPendingQuestions(view)) {
+      messageIsActionablePlan(last.content) && !messageHasToolCalls(last) && !hasPendingQuestions(view)) {
     addPlanReadyCard();
   }
   // Batches whose tool call never made it to the transcript (a run interrupted
@@ -2208,6 +2225,7 @@ async function runTurn({ content = '', isContinue = false, userText = content, a
     state.stopRequested = false;
     state.sawCancelled = false;
     state.turnHadContent = false;
+    state.turnFinalContent = '';
     state.turnHadError = false;
     state.turnReasoningOnly = false;
     state.turnRound = 0;
@@ -2289,7 +2307,7 @@ function finishTurnView(view, modeAtSend = '') {
     state.turnSegment = 1;
     state.turnSegmentSize = 0;
     if (!view.sawCancelled && !view.turnHadError && !view.turnReasoningOnly &&
-        modeAtSend === 'PLAN' && view.turnHadContent && !hasPendingQuestions(view)) {
+        modeAtSend === 'PLAN' && messageIsActionablePlan(view.turnFinalContent) && !hasPendingQuestions(view)) {
       addPlanReadyCard();
     }
   });
@@ -2588,6 +2606,11 @@ function handleEvent(ev) {
     case 'done':
       if (ev.session) syncSession(ev.session);
       state.turnReasoningOnly = !!ev.reasoning_only;
+      // Capture the raw text of the closing round before finalizeRound drops
+      // it: finishTurnView classifies it to decide whether the "Plan ready"
+      // card is warranted, so a PLAN turn that only explained something must
+      // not trigger it.
+      state.turnFinalContent = closingRoundContent();
       stopTurnClock(true);
       // A turn may have created commits, branches or a new repository in the
       // visible project, so the workspace bar re-reads it once it settles.
@@ -2648,6 +2671,21 @@ function beginRound(num) {
 function ensureRound() {
   if (!state.currentRound) return beginRound(0);
   return state.currentRound;
+}
+
+// closingRoundContent returns the raw Markdown of the round that just closed.
+// finishTurnView needs it after `done`, when finalizeRound has already dropped
+// state.currentRound, so the value is captured while the round still exists.
+function closingRoundContent() {
+  const round = state.currentRound;
+  if (round && typeof round.rawContent === 'string' && round.rawContent.trim()) {
+    return round.rawContent;
+  }
+  // Fallback for a finished transcript without a live round: the last rendered
+  // assistant answer, which is the same text the reader saw.
+  const blocks = messagesEl().querySelectorAll('.assistant-round .md');
+  const last = blocks[blocks.length - 1];
+  return last ? (last.textContent || '') : '';
 }
 
 function finalizeRound() {
