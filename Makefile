@@ -81,6 +81,9 @@ install: $(INSTALL_DEPS)
 	install -m 0755 $(BINARY) "$(INSTALL_DIR)/$(BINARY)"
 	@echo "installed $(INSTALL_DIR)/$(BINARY)"
 
+install-service:
+	scripts/service.sh install
+
 uninstall:
 	@rm -f "$(INSTALL_DIR)/$(BINARY)" 2>/dev/null || { \
 		echo "error: cannot remove $(INSTALL_DIR)/$(BINARY)" >&2; \
@@ -97,3 +100,6 @@ clean:
 # builds.
 vendor:
 	./scripts/vendor.sh
+
+merge:
+	git checkout main && git merge dev && git checkout dev
